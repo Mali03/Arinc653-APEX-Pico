@@ -103,6 +103,10 @@ if (APEX_TEST_BUILD)
     target_compile_definitions(src PRIVATE APEX_TEST_BUILD=1)
 endif()
 
+# UART CSV hizi (Hz): sensor 100 Hz orneklenir, P3 yalniz her (100/APEX_CSV_HZ). ornegi basar
+set(APEX_CSV_HZ 100 CACHE STRING "UART'a basilan CSV satir hizi (100'u tam bolmeli)")
+target_compile_definitions(src PRIVATE CSV_HZ=${APEX_CSV_HZ})
+
 # NFR-K-03: kendi kaynaklarimiz uyarisiz derlenmeli (SDK ve kutuphaneler haric)
 set_source_files_properties(${APP_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
