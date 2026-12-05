@@ -18,6 +18,11 @@
 #define PART_PRIO (tskIDLE_PRIORITY + 3)
 #define SCHED_STACK_WORDS 2048 /* partition init'leri (FatFs) bu stack'te calisir */
 #define MAX_EVENTS (2 * APEX_MAX_WINDOWS)
+/* Zamanlayici alarmi TIMER1'de: TIMER0 sayac yazmaclari partition'lara MPU ile
+ * salt-okunur acik ve ARMv8-M MPU'da "ayricalikliya yaz, yetkisize oku" izni
+ * yok; TIMER0 kesmesi INTR'yi yazamazdi. Zaman tablosu TIMER1 saatiyle isler. */
+#define SCHED_TIMER timer1_hw
+static inline uint64_t now_us(void) { return timer_time_us_64(SCHED_TIMER); }
 #define START_DELAY_US 5000 /* ilk major frame baslangicina kadar */
 #define NOTIFY_ALARM (1u << 0)   /* pencere siniri */
 #define NOTIFY_WAIT_REQ (1u << 1) /* partition periodic_wait cagirdi: askiya al */
@@ -139,7 +144,7 @@ static void build_events(void)
 static void alarm_cb(uint alarm_num)
 {
     (void)alarm_num;
-    s_irq_time = time_us_64();
+    s_irq_time = now_us();
     BaseType_t woken = pdFALSE;
     xTaskNotifyFromISR(s_sched_task, NOTIFY_ALARM, eSetBits, &woken);
     portYIELD_FROM_ISR(woken);
@@ -207,7 +212,7 @@ static void start_window(uint8_t id, uint64_t abs_start)
 static void suspend_waiting(void)
 {
     for (uint8_t i = 0; i < APEX_MAX_PARTITIONS; i++)
-        if (s_part_task[i] && s_state[i] == PS_WAITING)
+        if (s_part_task[i] && (s_state[i] == PS_WAITING || s_state[i] == PS_STOPPED || s_state[i] == PS_DISABLED))
             vTaskSuspend(s_part_task[i]);
 }
 
@@ -227,13 +232,13 @@ static void sched_task(void *arg)
     klog("Zaman tablosu basliyor: %lu olay / %u ms major frame", (unsigned long)s_n_events, g_config.major_ms);
     klog_set_running(); /* bundan sonra cekirdek mesajlari CONSOLE portu -> P3 */
 
-    uint64_t frame_base = time_us_64() + START_DELAY_US;
+    uint64_t frame_base = now_us() + START_DELAY_US;
     uint32_t idx = 0;
     uint64_t target = frame_base + s_events[0].offset_us;
     uint64_t cur_next_same = 0;
     s_epoch = frame_base;
 
-    if (hardware_alarm_set_target((uint)s_alarm, from_us_since_boot(target)))
+    if (timer_hardware_alarm_set_target(SCHED_TIMER, (uint)s_alarm, from_us_since_boot(target)))
         xTaskNotify(xTaskGetCurrentTaskHandle(), NOTIFY_ALARM, eSetBits);
 
     for (;;)
@@ -257,7 +262,7 @@ static void sched_task(void *arg)
             cur_next_same = frame_base + s_events[idx].next_same_us;
         }
 
-        uint64_t now = time_us_64();
+        uint64_t now = now_us();
         uint32_t jitter = now > target ? (uint32_t)(now - target) : 0;
         uint32_t irq_lat = irq_t > target ? (uint32_t)(irq_t - target) : 0;
         uint32_t sw = now > irq_t ? (uint32_t)(now - irq_t) : 0;
@@ -287,11 +292,11 @@ static void sched_task(void *arg)
             s_major_frames++;
         }
         target = frame_base + s_events[idx].offset_us;
-        if (hardware_alarm_set_target((uint)s_alarm, from_us_since_boot(target)))
+        if (timer_hardware_alarm_set_target(SCHED_TIMER, (uint)s_alarm, from_us_since_boot(target)))
         {
             /* Hedef gecmis: hemen isle, kacirilan sinir olarak say */
             s_missed_alarms++;
-            s_irq_time = time_us_64();
+            s_irq_time = now_us();
             xTaskNotify(xTaskGetCurrentTaskHandle(), NOTIFY_ALARM, eSetBits);
         }
     }
@@ -319,8 +324,8 @@ void sched_init(void)
 
 void sched_start(void)
 {
-    s_alarm = hardware_alarm_claim_unused(true);
-    hardware_alarm_set_callback((uint)s_alarm, alarm_cb);
+    s_alarm = timer_hardware_alarm_claim_unused(SCHED_TIMER, true);
+    timer_hardware_alarm_set_callback(SCHED_TIMER, (uint)s_alarm, alarm_cb);
     s_sched_task = xTaskCreateStatic(sched_task, "sched", SCHED_STACK_WORDS, NULL, SCHED_PRIO,
                                      s_sched_stack, &s_sched_tcb);
     if (!s_sched_task)
@@ -332,9 +337,26 @@ void sched_svc_periodic_wait(uint8_t id)
     /* SVC isleyicisinden (oncelik 0x80): partition bloke olmaz, zamanlayici
      * gorevi SVC donusunde hemen calisip onu askiya alir. */
     BaseType_t woken = pdFALSE;
-    s_state[id - 1] = PS_WAITING;
+    if (s_state[id - 1] == PS_RUNNING)
+        s_state[id - 1] = PS_WAITING; /* STOPPED/DISABLED korunur */
     xTaskNotifyFromISR(s_sched_task, NOTIFY_WAIT_REQ, eSetBits, &woken);
     portYIELD_FROM_ISR(woken);
+}
+
+void sched_partition_fault_stop(uint8_t id)
+{
+    /* Hata isleyicisinden (oncelik 0x80): partition durdurulur, zamanlayici
+     * gorevi onu askiya alir; diger partition'lar etkilenmez (FR-4.3.9). */
+    BaseType_t woken = pdFALSE;
+    s_state[id - 1] = PS_STOPPED;
+    xTaskNotifyFromISR(s_sched_task, NOTIFY_WAIT_REQ, eSetBits, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+uint32_t sched_partition_stack_top(uint8_t id)
+{
+    const apex_cfg_partition_t *p = config_partition(id);
+    return p ? (uint32_t)(uintptr_t)k_stack[id - 1] + p->stack_bytes : 0;
 }
 
 uint8_t sched_current_partition(void) { return s_current; }

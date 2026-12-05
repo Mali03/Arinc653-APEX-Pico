@@ -1,9 +1,14 @@
 #include "mpu6050.h"
 #include "pico/stdlib.h"
+#include "kernel/partition.h"
 
 #define I2C_TIMEOUT_US 5000
 
-static i2c_inst_t *s_i2c = NULL;
+/* Surucu durumu P1 bolgesinde: yetkisiz P1 okuyup yazabilir (FR-4.3). SDK nin
+ * i2c0/i2c1 orneklari cekirdek bellegindedir (restart_on_next yazilir), bu
+ * yuzden init ten sonra P1 bolgesindeki kopya kullanilir. */
+static i2c_inst_t *s_i2c PARTITION_BSS(1);
+static i2c_inst_t s_inst PARTITION_BSS(1);
 
 static bool reg_write(uint8_t reg, uint8_t val)
 {
@@ -23,9 +28,9 @@ static bool reg_read(uint8_t reg, uint8_t *dst, size_t len)
 
 mpu6050_status_t mpu6050_init(i2c_inst_t *i2c, uint sda, uint scl)
 {
-    s_i2c = i2c;
-
-    i2c_init(s_i2c, 400 * 1000); /* 400 kHz fast mode */
+    i2c_init(i2c, 400 * 1000); /* 400 kHz fast mode */
+    s_inst = *i2c;
+    s_i2c = &s_inst;
     gpio_set_function(sda, GPIO_FUNC_I2C);
     gpio_set_function(scl, GPIO_FUNC_I2C);
     gpio_pull_up(sda);

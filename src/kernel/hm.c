@@ -1,6 +1,7 @@
 #include "kernel/hm.h"
 #include "pico/stdlib.h"
 #include "hardware/sync.h"
+#include "kernel/inject.h"
 
 static hm_record_t s_queue[HM_QUEUE_LEN];
 static volatile uint32_t s_head, s_tail; /* head: yazma, tail: okuma */
@@ -37,7 +38,7 @@ void hm_report(hm_event_t ev, uint8_t partition, uint32_t detail)
         r->event = (uint8_t)ev;
         r->action = (uint8_t)(ev < APEX_HM_EVENT_COUNT ? g_config.hm_action[ev] : HM_ACT_LOG);
         r->detail = detail;
-        r->seq = 0;
+        r->seq = inject_take_seq(partition); /* FR-4.7.9 */
         s_head++;
     }
     restore_interrupts(irq);

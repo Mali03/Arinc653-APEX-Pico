@@ -21,6 +21,12 @@ void sched_start(void);
  * periyoduna kadar askiya alinir (A2.1). Yalniz SVC baglamindan. */
 void sched_svc_periodic_wait(uint8_t id);
 
+/* Hata isleyicisinden: partition'i STOPPED yapar ve askiya aldirir. */
+void sched_partition_fault_stop(uint8_t id);
+
+/* Partition stack'inin ust siniri (yeni cerceve kurmak icin). */
+uint32_t sched_partition_stack_top(uint8_t id);
+
 /* Su an penceresi acik olan partition (0 = yok / cekirdek). */
 uint8_t sched_current_partition(void);
 

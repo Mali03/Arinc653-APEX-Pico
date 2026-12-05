@@ -79,4 +79,10 @@
 #define INCLUDE_xTaskGetHandle                  1
 #define INCLUDE_xTaskResumeFromISR              1
 
+/* APEX: gorev gecisinde MPU bolgeleri ve CONTROL.nPRIV (kernel/mpu.c, FR-4.3.1) */
+#if !defined(__ASSEMBLER__)
+void apex_on_task_switched_in(void);
+#endif
+#define traceTASK_SWITCHED_IN() apex_on_task_switched_in()
+
 #endif /* FREERTOS_CONFIG_H */

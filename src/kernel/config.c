@@ -46,7 +46,7 @@ apex_cfg_status_t config_load(void)
     if (config_crc32(b, len) != g_apex_config_crc)
         return APEX_CFG_ERR_CRC;
 
-    if (len < HDR_SIZE || memcmp(b, "APX1", 4) != 0 || rd16(b + 4) != 2)
+    if (len < HDR_SIZE || memcmp(b, "APX1", 4) != 0 || rd16(b + 4) != 3)
         return APEX_CFG_ERR_FORMAT;
 
     uint8_t np = b[6], nw = b[7], npo = b[8], nhm = b[9];
@@ -69,6 +69,7 @@ apex_cfg_status_t config_load(void)
     {
         apex_cfg_partition_t *c = &g_config.partitions[i];
         c->id = p[0];
+        c->privileged = (p[1] & 1u) != 0;
         c->periph_mask = rd16(p + 2);
         rdname(c->name, p + 4);
         c->stack_bytes = rd32(p + 20);

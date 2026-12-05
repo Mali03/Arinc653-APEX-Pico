@@ -9,6 +9,9 @@
 #include "kernel/hm.h"
 #include "kernel/sched.h"
 #include "kernel/ports.h"
+#include "kernel/mpu.h"
+#include "kernel/inject.h"
+#include <stdlib.h>
 
 #define CONSOLE_PRIO (tskIDLE_PRIORITY + 1) /* partition'larin altinda */
 #define CONSOLE_STACK_WORDS 768
@@ -35,8 +38,30 @@ static void print_health(void)
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
     {
         const apex_cfg_partition_t *p = &g_config.partitions[n];
-        kprintf("P%u %-16s %s", p->id, p->name, state_name(sched_partition_state(p->id)));
+        const mpu_fault_info_t *fi = mpu_fault_info(p->id);
+        kprintf("P%u %-16s %-9s %s ihlal=%lu son=0x%08lX", p->id, p->name,
+                state_name(sched_partition_state(p->id)), p->privileged ? "ayricalikli" : "yetkisiz",
+                (unsigned long)fi->count, (unsigned long)fi->addr);
     }
+}
+
+/* "inj <tur> <P1-P4>" (FR-4.7) */
+static void handle_inject(const char *args)
+{
+    char *end;
+    long type = strtol(args, &end, 10);
+    while (*end == ' ')
+        end++;
+    if (*end == 'P' || *end == 'p')
+        end++;
+    long part = strtol(end, &end, 10);
+    uint32_t seq = 0;
+    const char *err = (end == args) ? "kullanim: inj <1-6> <P1-P4>"
+                                    : inject_request((uint8_t)type, (uint8_t)part, &seq);
+    if (err)
+        kprintf("gecersiz komut: %s", err);
+    else
+        klog("[INJ] #%lu %s -> P%ld", (unsigned long)seq, inject_type_name((uint8_t)type), part);
 }
 
 static void handle_line(const char *line)
@@ -47,10 +72,12 @@ static void handle_line(const char *line)
         sched_print_timing_report();
     else if (strcmp(line, "ports") == 0)
         ports_print_report();
+    else if (strncmp(line, "inj ", 4) == 0)
+        handle_inject(line + 4);
     else if (strcmp(line, "health") == 0)
         print_health();
     else
-        kprintf("gecersiz komut: '%s' (timing | health | ports)", line);
+        kprintf("gecersiz komut: '%s' (timing | health | ports | inj <1-6> <P1-P4>)", line);
 }
 
 /* HM olaylari: konsola (CONSOLE -> P3) ve SD kaydi icin HM_LOG -> P4 (FR-4.6.12) */
@@ -66,8 +93,8 @@ static void print_hm_events(void)
     hm_record_t r;
     while (hm_pop(&r))
     {
-        klog("[HM] P%u %s -> %s (detay=%lu)", r.partition, hm_event_name(r.event),
-             hm_action_name(r.action), (unsigned long)r.detail);
+        klog("[HM] P%u %s -> %s (detay=0x%08lX, inj=#%lu)", r.partition, hm_event_name(r.event),
+             hm_action_name(r.action), (unsigned long)r.detail, (unsigned long)r.seq);
         if (have_port && ports_send(0, hm_port, &r, sizeof r) != APEX_OK)
             s_hm_log_dropped++;
     }

@@ -11,6 +11,7 @@
 #include "kernel/hm.h"
 #include "kernel/ports.h"
 #include "kernel/sched.h"
+#include "kernel/inject.h"
 
 /* SVC onceligi: FreeRTOS "FromISR" API'lerini cagirabilmek icin
  * configMAX_SYSCALL_INTERRUPT_PRIORITY (16) ve ustu; zamanlayici alarmiyla ayni. */
@@ -139,6 +140,34 @@ void svc_dispatch(uint32_t *f, uint32_t num)
         }
         break;
     }
+#ifdef APEX_TEST_BUILD
+    case APEX_SVC_INJECT_POLL:
+    {
+        uint8_t t = inject_fetch(pid);
+        uint32_t arg = 0;
+        if (t == INJ_MEM_WRITE_KERNEL)
+            arg = (uint32_t)(uintptr_t)&g_config; /* cekirdek RAM'i */
+        else if (t == INJ_MEM_READ_OTHER)
+        {
+            const apex_cfg_partition_t *o = config_partition((uint8_t)(pid % g_config.n_partitions + 1));
+            arg = o ? o->mem_base : 0;
+        }
+        else if (t == INJ_TIME_OVERRUN)
+        {
+            const apex_cfg_partition_t *me = config_partition(pid);
+            arg = me ? 3u * me->period_ms * 1000u : 30000u; /* 3 periyot yogun calisma */
+        }
+        else if (t == INJ_PORT_UNAUTH)
+        {
+            apex_port_t id = 0;
+            ports_lookup("HM_LOG", &id); /* kaynagi cekirdek: hicbir partition yazamaz */
+            arg = id;
+        }
+        f[0] = t;
+        f[1] = arg;
+        return;
+    }
+#endif
     case APEX_SVC_REPORT_ERROR:
         hm_report((hm_event_t)(f[0] < APEX_HM_EVENT_COUNT ? f[0] : HM_EV_TIME_OVERRUN), pid, f[1]);
         break;

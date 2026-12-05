@@ -12,7 +12,7 @@ Hata durumunda E-03 bicimiyle (isterler Sekil 3.3) hata yazar ve 1 ile cikar.
 Blob bicimi (little-endian) kernel/config.c ile birebir ayni olmalidir:
     baslik   16 B : 'APX1', ver u16, n_part u8, n_win u8, n_port u8, n_hm u8, pad u16,
                     major_ms u16, minor_ms u16
-    partition 36 B: id u8, pad u8, periph_mask u16, name[16], stack_bytes u32,
+    partition 36 B: id u8, flags u8 (bit0 ayricalikli), periph_mask u16, name[16], stack_bytes u32,
                     mem_base u32, mem_size u32, period_ms u16, pad u16
     pencere    8 B: partition u8, pad u8, offset_ms u16, duration_ms u16, pad u16
     port      28 B: name[16], type u8, src u8, dst_mask u8, pad u8, max_msg u16,
@@ -27,7 +27,7 @@ import sys
 import zlib
 from pathlib import Path
 
-BLOB_VERSION = 2
+BLOB_VERSION = 3
 MAX_PARTITIONS = 4            # FR-4.1.1, K-06
 MAX_NAME = 16                 # FR-4.1.2
 MPU_ALIGN = 32                # ARMv8-M MPU: 32 bayt taneciklik
@@ -109,7 +109,12 @@ def validate(cfg):
             "periph_mask": 0,
             # ARINC 653 partition periyodu: is bu sure icinde bitmeli (varsayilan minor frame)
             "period_ms": _int(p.get("period_ms", minor), f"P{pid} period_ms"),
+            # Ayricalikli partition MPU ile kisitlanmaz; yalniz gerekcesiyle izinli (K-04)
+            "privileged": bool(p.get("privileged", False)),
         }
+        if q["privileged"] and not str(p.get("privileged_reason", "")).strip():
+            raise ConfigError(T_PART, "ayricalikli partition icin privileged_reason zorunlu",
+                              f"Partition: P{pid}")
         if not 1 <= pid <= MAX_PARTITIONS:
             raise ConfigError(T_PART, f"partition kimligi 1..{MAX_PARTITIONS} olmali",
                               f"Partition: id={pid}")
@@ -259,7 +264,7 @@ def build_blob(n):
                                 len(n["windows"]), len(n["ports"]), len(n["hm"]), 0,
                                 n["major"], n["minor"]))
     for p in n["partitions"]:
-        out += struct.pack("<BBH16sIIIHH", p["id"], 0, p["periph_mask"], p["name"].encode("ascii"),
+        out += struct.pack("<BBH16sIIIHH", p["id"], 1 if p["privileged"] else 0, p["periph_mask"], p["name"].encode("ascii"),
                            p["stack_bytes"], p["mem_base"], p["mem_size"], p["period_ms"], 0)
     for pid, off, dur in n["windows"]:
         out += struct.pack("<BBHHH", pid, 0, off, dur, 0)

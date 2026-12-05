@@ -30,7 +30,26 @@ DEFINE_SVC(svc_send_queuing, APEX_SVC_SEND_QUEUING)
 DEFINE_SVC(svc_receive_queuing, APEX_SVC_RECEIVE_QUEUING)
 DEFINE_SVC(svc_report_error, APEX_SVC_REPORT_ERROR)
 
-void apex_periodic_wait(void) { (void)svc_wait(0, 0, 0, 0); }
+#ifdef APEX_TEST_BUILD
+void apex_inject_run(uint32_t type, uint32_t arg); /* apex_inject.c */
+
+static void inject_poll(void)
+{
+    register uint32_t r0 __asm__("r0") = 0;
+    register uint32_t r1 __asm__("r1") = 0;
+    __asm__ volatile("svc " STR(APEX_SVC_INJECT_POLL) : "+r"(r0), "+r"(r1) : : "memory");
+    if (r0)
+        apex_inject_run(r0, r1);
+}
+#endif
+
+void apex_periodic_wait(void)
+{
+    (void)svc_wait(0, 0, 0, 0);
+#ifdef APEX_TEST_BUILD
+    inject_poll(); /* FR-4.7: enjeksiyon partition'in kendi baglaminda */
+#endif
+}
 
 uint64_t apex_get_time(void)
 {

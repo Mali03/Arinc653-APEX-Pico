@@ -51,6 +51,9 @@ set(APP_SOURCES
     kernel/console.c
     kernel/ports.c
     kernel/svc.c
+    kernel/mpu.c
+    kernel/inject.c
+    apex/apex_inject.c
     kernel/klog.c
     apex/apex_stub.c
     partitions/apps.c
@@ -66,6 +69,7 @@ set(APP_SOURCES
 
 # ---- Statik yapilandirma: derleme zamaninda dogrula, blob + CRC-32 uret (FR-4.1.5 - 4.1.10) ----
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+option(APEX_TEST_BUILD "Test derlemesi: hata enjeksiyonu (FR-4.7) acik" ON)
 option(APEX_CORRUPT_CFG_TEST "Test: imaja yanlis CRC yaz (FR-4.1.12 guvenli durum)" OFF)
 set(APEX_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(APEX_VALIDATOR_ARGS ${CMAKE_CURRENT_LIST_DIR}/config/system.json --out-dir ${APEX_GEN_DIR})
@@ -90,6 +94,14 @@ add_custom_target(apex_config_gen DEPENDS ${APEX_GEN_DIR}/partitions_memory.ld $
 add_dependencies(src apex_config_gen)
 pico_add_link_depend(src ${APEX_GEN_DIR}/partitions_memory.ld)
 pico_add_link_depend(src ${APEX_GEN_DIR}/partitions_sections.ld)
+
+# pico_printf her cagrida bir global isaretciye yazar (lazy_vsnprintf); yetkisiz
+# P3 icin bu cekirdek bellegi ihlalidir. Her zaman dahil modunda yazma yok.
+target_compile_definitions(src PRIVATE PICO_PRINTF_ALWAYS_INCLUDED=1)
+
+if (APEX_TEST_BUILD)
+    target_compile_definitions(src PRIVATE APEX_TEST_BUILD=1)
+endif()
 
 # NFR-K-03: kendi kaynaklarimiz uyarisiz derlenmeli (SDK ve kutuphaneler haric)
 set_source_files_properties(${APP_SOURCES} PROPERTIES

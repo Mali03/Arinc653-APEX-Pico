@@ -35,7 +35,7 @@ class ValidConfig(unittest.TestCase):
         n = vc.validate(BASE_CFG)
         blob = vc.build_blob(n)
         magic, ver, np_, nw, npo, nhm, _, major, minor = struct.unpack_from("<4sHBBBBHHH", blob)
-        self.assertEqual((magic, ver), (b"APX1", 2))
+        self.assertEqual((magic, ver), (b"APX1", 3))
         self.assertEqual(len(blob), 16 + 36 * np_ + 8 * nw + 28 * npo + 4 * nhm)
         self.assertEqual((major, minor), (100, 10))
         self.assertEqual(vc.crc32(blob), zlib.crc32(blob) & 0xFFFFFFFF)
@@ -113,6 +113,12 @@ class RejectedConfig(unittest.TestCase):
         sched = [{"partition": 1, "offset_ms": 0, "duration_ms": 2, "every_minor": True},
                  {"partition": 2, "offset_ms": 2, "duration_ms": 2}]   # yalniz ilk minor frame'de
         self.assertRejected(cfg_with(partitions=parts, schedule=sched), "periyodunda")
+
+    def test_privileged_needs_reason(self):  # K-04
+        parts = copy.deepcopy(BASE_CFG["partitions"])
+        parts[0]["privileged"] = True
+        parts[0].pop("privileged_reason", None)
+        self.assertRejected(cfg_with(partitions=parts), "privileged_reason")
 
     def test_port_bad_destination(self):  # FR-4.4.1
         ports = copy.deepcopy(BASE_CFG["ports"])
