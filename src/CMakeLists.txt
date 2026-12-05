@@ -35,6 +35,11 @@ pico_sdk_init()
 
 add_subdirectory(lib/no-OS-FatFS-SD-SPI-RPi-Pico/FatFs_SPI build_fatfs)
 
+# FreeRTOS (Raspberry Pi fork, RP2350_ARM_NTZ portu)
+set(FREERTOS_KERNEL_PATH ${CMAKE_CURRENT_LIST_DIR}/lib/FreeRTOS-Kernel)
+set(FREERTOS_CONFIG_FILE_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/config)
+include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2350_ARM_NTZ/FreeRTOS_Kernel_import.cmake)
+
 # Add executable. Default name is the project name, version 0.1
 
 set(APP_SOURCES
@@ -52,6 +57,7 @@ set_source_files_properties(${APP_SOURCES} PROPERTIES
 
 target_link_libraries(src
     FatFs_SPI
+    FreeRTOS-Kernel-Static
 )
 
 pico_set_program_name(src "src")
