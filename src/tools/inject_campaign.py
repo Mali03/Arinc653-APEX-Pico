@@ -152,7 +152,7 @@ def main(argv=None):
     print(f"{len(plan)} enjeksiyon, ~{len(plan) * a.gap + a.boot_wait + 4:.0f} s")
     text = run(a.port, plan, a.gap, a.boot_wait)
     if a.log:
-        with open(a.log, "w", encoding="utf-8") as f:
+        with open(a.log, "w", encoding="utf-8", newline="") as f:
             f.write(text)
     return 0 if evaluate(text, plan, a.per_type) else 1
 
