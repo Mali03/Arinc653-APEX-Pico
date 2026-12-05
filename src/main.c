@@ -8,8 +8,9 @@
 #define PIN_SDA 26
 #define PIN_SCL 27
 
-#define SENSOR_PERIOD_MS 200
-#define SD_LOG_EVERY_N 5 // her 5 okumada (1 Hz) bir SD'ye kayit
+#define SENSOR_PERIOD_MS 10   // 100 Hz örnekleme (FR-4.5.3)
+#define SD_LOG_EVERY_N 100    // her 100 okumada (1 Hz) bir SD'ye kayit
+#define I2C_ERR_THRESHOLD 3   // art arda 3 hatada olay (FR-4.5.6)
 
 int main(void)
 {
@@ -22,7 +23,7 @@ int main(void)
     if (sd_ok)
     {
         uart_log("SD log hazir, boot=%lu", (unsigned long)sd_log_boot_no());
-        sd_log_event("SYS", "BOOT", SD_LOG_LVL_INFO, "boot=%lu",
+        sd_log_event("SYS", "BOOT", SD_LOG_LVL_INFO, "LOG", "boot=%lu",
                      (unsigned long)sd_log_boot_no());
     }
     else
@@ -35,7 +36,7 @@ int main(void)
     if (st != MPU6050_OK)
     {
         if (sd_ok)
-            sd_log_event("SENSOR", "INIT_FAIL", SD_LOG_LVL_FATAL, "code=%d", (int)st);
+            sd_log_event("SENSOR", "INIT_FAIL", SD_LOG_LVL_FATAL, "STOP", "code=%d", (int)st);
         while (true)
         {
             uart_log("MPU6050 baslatilamadi (kod=%d)", (int)st);
@@ -44,11 +45,12 @@ int main(void)
     }
     uart_log("MPU6050 hazir");
     if (sd_ok)
-        sd_log_event("SENSOR", "INIT_OK", SD_LOG_LVL_INFO, "");
+        sd_log_event("SENSOR", "INIT_OK", SD_LOG_LVL_INFO, "LOG", NULL);
 
     // Sensor Verisi Oku
     absolute_time_t next = get_absolute_time();
     uint32_t count = 0;
+    uint32_t i2c_err_run = 0; // art arda gelen hata sayisi
 
     while (true)
     {
@@ -57,22 +59,34 @@ int main(void)
 
         if (mpu6050_read_raw(&raw) == MPU6050_OK)
         {
+            if (i2c_err_run >= I2C_ERR_THRESHOLD)
+            {
+                uart_log("sensor okumasi duzeldi");
+                if (sd_ok)
+                    sd_log_event("SENSOR", "I2C_OK", SD_LOG_LVL_INFO, "LOG", "errors=%lu",
+                                 (unsigned long)i2c_err_run);
+            }
+            i2c_err_run = 0;
+
+            // Tek satirlik CSV, <= 80 bayt (FR-4.5.7, NFR-P-03): ax,ay,az [g], gx,gy,gz [dps]
             mpu6050_convert(&raw, &d);
-            uart_log("a[g]= %6.2f %6.2f %6.2f | g[dps]= %7.1f %7.1f %7.1f",
+            uart_log("%.3f,%.3f,%.3f,%.1f,%.1f,%.1f",
                      d.ax, d.ay, d.az, d.gx, d.gy, d.gz);
 
             if (sd_ok && (++count % SD_LOG_EVERY_N) == 0)
-                sd_log_event("SENSOR", "SAMPLE", SD_LOG_LVL_INFO,
+                sd_log_event("SENSOR", "SAMPLE", SD_LOG_LVL_INFO, "LOG",
                              "ax=%d ay=%d az=%d", raw.ax, raw.ay, raw.az);
         }
-        else
+        else if (++i2c_err_run == I2C_ERR_THRESHOLD)
         {
-            uart_log("okuma hatasi");
+            // Her hatada degil, yalnizca esik asildiginda bir kez bildirilir
+            uart_log("I2C hatasi: art arda %d okuma basarisiz", I2C_ERR_THRESHOLD);
             if (sd_ok)
-                sd_log_event("SENSOR", "I2C_ERR", SD_LOG_LVL_ERROR, "");
+                sd_log_event("SENSOR", "I2C_ERR", SD_LOG_LVL_ERROR, "LOG", "count=%d",
+                             I2C_ERR_THRESHOLD);
         }
 
-        // Kayma olmadan sabit periyot: bir onceki hedef zamana gore bekler (sleep_ms'de iş 7 ms sürerse 200 + 7 ms döngü sürer ama bu kullanımda sabit 200 ms sürer)
+        // Kayma olmadan sabit periyot: bir onceki hedef zamana gore bekler
         next = delayed_by_ms(next, SENSOR_PERIOD_MS);
         sleep_until(next);
     }

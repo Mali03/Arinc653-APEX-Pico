@@ -8,7 +8,7 @@
 
 #define LOG_VOLUME "0:"
 #define LOG_NAME_FMT "log_%04lu.csv"
-#define LOG_HEADER "tick_ms,partition,event,level,data\n"
+#define LOG_HEADER "tick_us,partition,event,level,action,data\n"
 
 #define SD_LOG_SYNC_EVERY 10
 #define SD_LOG_LINE_MAX 128
@@ -74,9 +74,6 @@ static sd_log_status_t scan_max_boot_no(uint32_t *max_no)
 
 sd_log_status_t sd_log_init(void)
 {
-    /* NOT: Mount satiri kutuphane surumune gore degisebilir.
-     * Kullandigin surumun simple_example/main.c dosyasindaki f_mount
-     * satirini aynen kullan, sadece bu fonksiyonun icinde. */
     if (f_mount(&s_fs, LOG_VOLUME, 1) != FR_OK)
         return SD_LOG_ERR_MOUNT;
 
@@ -145,24 +142,25 @@ uint32_t sd_log_boot_no(void)
 sd_log_status_t sd_log_event(const char *partition,
                              const char *event,
                              sd_log_level_t level,
+                             const char *action,
                              const char *fmt, ...)
 {
     if (!s_open)
         return SD_LOG_ERR_NOT_INIT;
 
     char line[SD_LOG_LINE_MAX];
-    uint32_t tick_ms = (uint32_t)(time_us_64() / 1000);
 
-    /* 1) sabit kisim: tick,partition,event,level, */
-    int n = snprintf(line, sizeof line, "%lu,%s,%s,%s,",
-                     (unsigned long)tick_ms,
+    /* tick_us,partition,event,level,action, (DR-02) */
+    int n = snprintf(line, sizeof line, "%llu,%s,%s,%s,%s,",
+                     (unsigned long long)time_us_64(),
                      partition ? partition : "-",
                      event ? event : "-",
-                     level_str(level));
+                     level_str(level),
+                     action ? action : "-");
     if (n < 0 || n >= (int)sizeof line)
         return SD_LOG_ERR_WRITE;
 
-    /* 2) degisken kisim: data (printf bicimi) */
+    /* data */
     if (fmt != NULL)
     {
         va_list ap;

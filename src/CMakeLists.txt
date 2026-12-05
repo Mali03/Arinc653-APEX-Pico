@@ -37,12 +37,18 @@ add_subdirectory(lib/no-OS-FatFS-SD-SPI-RPi-Pico/FatFs_SPI build_fatfs)
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(src
+set(APP_SOURCES
     main.c
     drivers/mpu6050.c
     drivers/uart_log.c
     drivers/sd_log.c
 )
+
+add_executable(src ${APP_SOURCES})
+
+# NFR-K-03: kendi kaynaklarimiz uyarisiz derlenmeli (SDK ve kutuphaneler haric)
+set_source_files_properties(${APP_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 target_link_libraries(src
     FatFs_SPI
