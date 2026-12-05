@@ -1,3 +1,4 @@
+#include "kernel/klog.h"
 #include "kernel/ports.h"
 #include <stdio.h>
 #include <string.h>
@@ -193,12 +194,12 @@ uint32_t ports_max_op_us_64(void) { return s_max_op_us_64; }
 
 void ports_print_report(void)
 {
-    printf("---- ports: >=64 B islem max=%lu us ----\r\n", (unsigned long)s_max_op_us_64);
-    printf("port             tur  kaynak  dolu/derinlik  islem  dolu_hata  yetkisiz\r\n");
+    kprintf("---- ports: >=64 B islem max=%lu us ----", (unsigned long)s_max_op_us_64);
+    kprintf("port             tur  kaynak  dolu/derinlik  islem  dolu_hata  yetkisiz");
     for (uint8_t i = 0; i < g_config.n_ports; i++)
     {
         const port_rt_t *p = &s_ports[i];
-        printf("%-16s %s  %6u  %5u/%-7u  %5lu  %9lu  %8lu\r\n", p->cfg->name,
+        kprintf("%-16s %s  %6u  %5u/%-7u  %5lu  %9lu  %8lu", p->cfg->name,
                p->cfg->type == APEX_PORT_QUEUING ? "Q" : "S", p->cfg->src, p->count,
                p->cfg->type == APEX_PORT_QUEUING ? p->cfg->depth : 1u, (unsigned long)p->ok_ops,
                (unsigned long)p->full, (unsigned long)p->unauth);

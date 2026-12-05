@@ -51,8 +51,13 @@ set(APP_SOURCES
     kernel/console.c
     kernel/ports.c
     kernel/svc.c
+    kernel/klog.c
     apex/apex_stub.c
     partitions/apps.c
+    partitions/p1_sensor.c
+    partitions/p2_proc.c
+    partitions/p3_comm.c
+    partitions/p4_logger.c
     drivers/mpu6050.c
     drivers/uart_log.c
     drivers/uart_drv.c

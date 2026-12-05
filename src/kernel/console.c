@@ -1,3 +1,4 @@
+#include "kernel/klog.h"
 #include "kernel/console.h"
 #include <stdio.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 
 static StaticTask_t s_tcb;
 static StackType_t s_stack[CONSOLE_STACK_WORDS];
+static uint32_t s_hm_log_dropped;
 
 static const char *state_name(partition_state_t s)
 {
@@ -26,13 +28,14 @@ static const char *state_name(partition_state_t s)
 
 static void print_health(void)
 {
-    printf("---- health: olay=%lu, kayip=%lu, uart_atilan=%lu ----\r\n",
-           (unsigned long)hm_total_events(), (unsigned long)hm_lost_events(),
-           (unsigned long)uart_drv_dropped());
+    kprintf("---- health: olay=%lu, kayip=%lu, hm_log_atilan=%lu ----", (unsigned long)hm_total_events(),
+            (unsigned long)hm_lost_events(), (unsigned long)s_hm_log_dropped);
+    kprintf("uart_atilan=%lu, klog_atilan=%lu", (unsigned long)uart_drv_dropped(),
+            (unsigned long)klog_dropped());
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
     {
         const apex_cfg_partition_t *p = &g_config.partitions[n];
-        printf("P%u %-16s %s\r\n", p->id, p->name, state_name(sched_partition_state(p->id)));
+        kprintf("P%u %-16s %s", p->id, p->name, state_name(sched_partition_state(p->id)));
     }
 }
 
@@ -47,15 +50,27 @@ static void handle_line(const char *line)
     else if (strcmp(line, "health") == 0)
         print_health();
     else
-        printf("gecersiz komut: '%s' (timing | health | ports)\r\n", line);
+        kprintf("gecersiz komut: '%s' (timing | health | ports)", line);
 }
 
+/* HM olaylari: konsola (CONSOLE -> P3) ve SD kaydi icin HM_LOG -> P4 (FR-4.6.12) */
 static void print_hm_events(void)
 {
+    static apex_port_t hm_port;
+    static bool have_port, looked_up;
+    if (!looked_up)
+    {
+        looked_up = true;
+        have_port = (ports_lookup("HM_LOG", &hm_port) == APEX_OK);
+    }
     hm_record_t r;
     while (hm_pop(&r))
-        printf("[%8lu] [HM] P%u %s -> %s (detay=0x%08lX)\r\n", (unsigned long)(r.tick_us / 1000),
-               r.partition, hm_event_name(r.event), hm_action_name(r.action), (unsigned long)r.detail);
+    {
+        klog("[HM] P%u %s -> %s (detay=%lu)", r.partition, hm_event_name(r.event),
+             hm_action_name(r.action), (unsigned long)r.detail);
+        if (have_port && ports_send(0, hm_port, &r, sizeof r) != APEX_OK)
+            s_hm_log_dropped++;
+    }
 }
 
 static void console_task(void *arg)
@@ -75,7 +90,7 @@ static void console_task(void *arg)
             {
                 line[len] = '\0';
                 if (overflow)
-                    printf("gecersiz komut: satir cok uzun\r\n");
+                    kprintf("gecersiz komut: satir cok uzun");
                 else
                     handle_line(line);
                 len = 0;
@@ -94,9 +109,8 @@ static void console_task(void *arg)
         if (xTaskGetTickCount() - last_status >= pdMS_TO_TICKS(STATUS_EVERY_MS))
         {
             last_status = xTaskGetTickCount();
-            printf("[%8lu] durum: major=%lu, hm_olay=%lu, uart_atilan=%lu\r\n",
-                   (unsigned long)(time_us_64() / 1000), (unsigned long)sched_major_frames(),
-                   (unsigned long)hm_total_events(), (unsigned long)uart_drv_dropped());
+            klog("durum: major=%lu, hm_olay=%lu, uart_atilan=%lu, klog_atilan=%lu", (unsigned long)sched_major_frames(),
+                   (unsigned long)hm_total_events(), (unsigned long)uart_drv_dropped(), (unsigned long)klog_dropped());
         }
         vTaskDelay(pdMS_TO_TICKS(CONSOLE_PERIOD_MS));
     }

@@ -8,6 +8,7 @@
 #include "kernel/sched.h"
 #include "kernel/console.h"
 #include "kernel/ports.h"
+#include "kernel/klog.h"
 
 /* Faz 3: zaman tablosu zamanlayicisi + 4 partition + cekirdek konsolu. */
 
@@ -46,6 +47,7 @@ int main(void)
     boot_check_config();
 
     ports_init();    /* port tamponlari (FR-4.4) */
+    klog_init();
     sched_init();    /* partition bellekleri + gorevler */
     sched_start();   /* zaman tablosu */
     console_start();

@@ -1,3 +1,4 @@
+#include "kernel/klog.h"
 #include "kernel/sched.h"
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include "kernel/hm.h"
 #include "kernel/safe_state.h"
 #include "kernel/svc.h"
+#include "drivers/uart_drv.h"
 #include "apex/apex.h"
 
 /* Oncelikler: zamanlayici > partition'lar > konsol > idle */
@@ -222,8 +224,8 @@ static void sched_task(void *arg)
         if (g_partition_apps[i].init)
             g_partition_apps[i].init();
     }
-    printf("[%8lu] Zaman tablosu basliyor: %lu olay / %u ms major frame" "\r\n",
-           (unsigned long)(time_us_64() / 1000), (unsigned long)s_n_events, g_config.major_ms);
+    klog("Zaman tablosu basliyor: %lu olay / %u ms major frame", (unsigned long)s_n_events, g_config.major_ms);
+    klog_set_running(); /* bundan sonra cekirdek mesajlari CONSOLE portu -> P3 */
 
     uint64_t frame_base = time_us_64() + START_DELAY_US;
     uint32_t idx = 0;
@@ -300,6 +302,7 @@ static void sched_task(void *arg)
 void sched_init(void)
 {
     build_events();
+    uart_drv_flush_blocking(); /* UART TX tamponu P3 bolgesinde: sifirlanmadan bosalt */
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
     {
         const apex_cfg_partition_t *p = &g_config.partitions[n];
@@ -355,22 +358,22 @@ uint32_t sched_major_frames(void) { return s_major_frames; }
 void sched_print_timing_report(void)
 {
     /* FR-4.2.7 - 4.2.9 */
-    printf("---- timing: major=%lu, minor %u ms / major %u ms ----\r\n",
+    kprintf("---- timing: major=%lu, minor %u ms / major %u ms ----",
            (unsigned long)s_major_frames, g_config.minor_ms, g_config.major_ms);
-    printf("part  periyot  pencere   ort_us  max_us  >%dus  asim\r\n", SCHED_JITTER_LIMIT_US);
+    kprintf("part  periyot  pencere   ort_us  max_us  >%dus  asim", SCHED_JITTER_LIMIT_US);
     uint32_t total_over = 0;
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
     {
         uint8_t i = g_config.partitions[n].id - 1;
         const part_stats_t *s = &s_stats[i];
         uint32_t avg = s->windows ? (uint32_t)(s->jitter_sum / s->windows) : 0;
-        printf("P%u  %4u ms  %9lu  %7lu  %6lu  %5lu  %4lu\r\n", i + 1,
+        kprintf("P%u  %4u ms  %9lu  %7lu  %6lu  %5lu  %4lu", i + 1,
                (unsigned)(s_period_us[i] / 1000u), (unsigned long)s->windows,
                (unsigned long)avg, (unsigned long)s->jitter_max, (unsigned long)s->over_limit,
                (unsigned long)s->overruns);
         total_over += s->over_limit;
     }
-    printf("gecis_max=%lu us, kesme_gecikme_max=%lu us, kacirilan_alarm=%lu, sapma>%dus toplam=%lu\r\n",
+    kprintf("gecis_max=%lu us, kesme_gecikme_max=%lu us, kacirilan_alarm=%lu, sapma>%dus toplam=%lu",
            (unsigned long)s_switch_max_us, (unsigned long)s_irq_lat_max_us,
            (unsigned long)s_missed_alarms, SCHED_JITTER_LIMIT_US, (unsigned long)total_over);
 }
