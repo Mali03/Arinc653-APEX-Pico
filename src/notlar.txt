@@ -1,22 +1,69 @@
-src/
-├── CMakeLists.txt
-├── main.c                  (sadece başlatma, scheduler'ı başlatır)
-├── config/
-│   └── FreeRTOSConfig.h
-├── drivers/
-│   ├── mpu6050.c / .h
-│   ├── sd_spi.c / .h
-│   └── uart_log.c / .h
-├── apex/
-│   ├── apex_types.h
-│   ├── apex_partition.c / .h
-│   ├── apex_process.c / .h
-│   ├── apex_port.c / .h    (sampling/queuing port)
-│   └── apex_time.c / .h
-├── scheduler/
-│   └── tt_scheduler.c / .h (major/minor frame)
-├── health/
-│   └── health_monitor.c / .h
-└── partitions/
-    ├── part_sensor.c / .h
-    └── part_logger.c / .h
+*Kod inceleme görev dağılımı*
+Fizibilite raporundaki rollere göre (Tablo 9 ve Tablo 10) herkes kendi bölümündeki dosyalara baksın. Dosya yolları `src/` klasörüne göredir.
+
+*Mehmet Ali (donanım, sürücüler, açılış)*
+- main.c
+- CMakeLists.txt
+- pico_sdk_import.cmake
+- .gitignore
+- notlar.txt
+- drivers/mpu6050.c
+- drivers/mpu6050.h
+- drivers/uart_drv.c
+- drivers/uart_drv.h
+- drivers/uart_log.c
+- drivers/uart_log.h
+- drivers/sd_log.c
+- drivers/sd_log.h
+- kernel/klog.c
+- kernel/klog.h
+- partitions/p1_sensor.c
+- README.md (ana klasörde)
+
+*Furkan (APEX API, portlar, yapılandırma)*
+- apex/apex.h
+- apex/apex_stub.c
+- apex/apex_svc.h
+- kernel/svc.c
+- kernel/svc.h
+- kernel/ports.c
+- kernel/ports.h
+- kernel/config.c
+- kernel/config.h
+- config/system.json
+- partitions/common.h
+- partitions/p2_proc.c
+- partitions/p3_comm.c
+
+*Nursultan (zamansal bölütleme)*
+- kernel/sched.c (en büyük dosya bu, 543 satır)
+- kernel/sched.h
+- kernel/partition.h
+- config/FreeRTOSConfig.h
+- tools/analyze_timing.py
+- tools/capture_uart.py
+
+*Emirhan (mekânsal bölütleme, MPU)*
+- kernel/mpu.c
+- kernel/mpu.h
+- config/ld/memory_extra.incl
+- config/ld/section_default_data.incl
+- config/ld/section_extra_post_data.incl
+- tools/validate_config.py
+- tools/tests/test_validate_config.py
+- partitions/apps.c
+
+*Gürhan (sağlık izleme, hata enjeksiyonu, test)*
+- kernel/hm.c
+- kernel/hm.h
+- kernel/safe_state.c
+- kernel/safe_state.h
+- kernel/inject.c
+- kernel/inject.h
+- kernel/console.c
+- kernel/console.h
+- apex/apex_inject.c
+- partitions/p4_logger.c
+- tools/inject_campaign.py
+- tools/analyze_log.py
+- tools/tests/test_analyzers.py
