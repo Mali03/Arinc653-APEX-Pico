@@ -26,6 +26,11 @@
  * yok; TIMER0 kesmesi INTR'yi yazamazdi. Zaman tablosu TIMER1 saatiyle isler. */
 #define SCHED_TIMER timer1_hw
 static inline uint64_t now_us(void) { return timer_time_us_64(SCHED_TIMER); }
+/* Stack'in altinda koruma bandi: PSPLIM bandin ustundedir. FreeRTOS gorev
+ * degisiminde r4-r11/s16-s31/LR/PSPLIM'i yazilimla (PSPLIM denetimi olmadan)
+ * kaydeder (<= 104 B); stack sinira dayaliyken bu kayit bantta kalir, bolge
+ * disina (komsu partition'a) tasamaz. */
+#define STACK_GUARD_BYTES 128
 #define WATCHDOG_MS 200          /* NFR-E-03: her major frame'de beslenir */
 #define RESTART_LIMIT 3          /* FR-4.6.7: bu kadar yeniden baslatma ... */
 #define RESTART_WINDOW_FRAMES 10 /* ... bu kadar major frame icinde -> devre disi */
@@ -418,9 +423,10 @@ static void sched_task(void *arg)
 static void create_task(uint8_t i, bool restart)
 {
     const apex_cfg_partition_t *p = config_partition(i + 1);
-    s_part_task[i] = xTaskCreateStatic(restart ? partition_restart_entry : partition_entry, p->name, p->stack_bytes / sizeof(StackType_t),
-                                       (void *)(uintptr_t)i, PART_PRIO, (StackType_t *)k_stack[i],
-                                       &s_part_tcb[i]);
+    s_part_task[i] = xTaskCreateStatic(restart ? partition_restart_entry : partition_entry, p->name,
+                                       (p->stack_bytes - STACK_GUARD_BYTES) / sizeof(StackType_t),
+                                       (void *)(uintptr_t)i, PART_PRIO,
+                                       (StackType_t *)(k_stack[i] + STACK_GUARD_BYTES), &s_part_tcb[i]);
     vTaskSuspend(s_part_task[i]); /* ilk penceresine kadar */
 }
 
@@ -474,6 +480,19 @@ void sched_partition_fault_stop(uint8_t id)
     s_state[id - 1] = PS_STOPPED;
     xTaskNotifyFromISR(s_sched_task, NOTIFY_WAIT_REQ, eSetBits, &woken);
     portYIELD_FROM_ISR(woken);
+}
+
+uint32_t sched_partition_stack_limit(uint8_t id)
+{
+    return (id >= 1 && id <= APEX_MAX_PARTITIONS) ? (uint32_t)(uintptr_t)k_stack[id - 1] + STACK_GUARD_BYTES : 0;
+}
+
+uint8_t sched_partition_of_task(TaskHandle_t t)
+{
+    for (uint8_t i = 0; i < APEX_MAX_PARTITIONS; i++)
+        if (s_part_task[i] && s_part_task[i] == t)
+            return i + 1;
+    return 0;
 }
 
 uint32_t sched_partition_stack_top(uint8_t id)

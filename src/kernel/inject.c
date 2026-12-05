@@ -9,7 +9,9 @@ static const char *const k_names[INJ_COUNT] = {
 static uint8_t s_pending[APEX_MAX_PARTITIONS];
 static uint32_t s_pending_seq[APEX_MAX_PARTITIONS];
 static uint32_t s_active_seq[APEX_MAX_PARTITIONS];
+#ifdef APEX_TEST_BUILD
 static uint32_t s_seq;
+#endif
 
 const char *inject_type_name(uint8_t type) { return type < INJ_COUNT ? k_names[type] : "?"; }
 

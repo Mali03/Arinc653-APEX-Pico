@@ -6,6 +6,7 @@
 #include "task.h"
 #include "pico/stdlib.h"
 #include "drivers/uart_drv.h"
+#include "drivers/sd_log.h"
 #include "kernel/hm.h"
 #include "kernel/sched.h"
 #include "kernel/ports.h"
@@ -34,8 +35,8 @@ static void print_health(void)
 {
     kprintf("---- health: olay=%lu, kayip=%lu, hm_log_atilan=%lu ----", (unsigned long)hm_total_events(),
             (unsigned long)hm_lost_events(), (unsigned long)s_hm_log_dropped);
-    kprintf("uart_atilan=%lu, klog_atilan=%lu", (unsigned long)uart_drv_dropped(),
-            (unsigned long)klog_dropped());
+    kprintf("uart_atilan=%lu, klog_atilan=%lu, sd_hm_kaydi=%lu", (unsigned long)uart_drv_dropped(),
+            (unsigned long)klog_dropped(), (unsigned long)sd_log_error_records());
     kprintf("yeniden baslatma: olay->kurulum max=%lu us, kurma isi max=%lu us",
             (unsigned long)sched_restart_latency_max_us(), (unsigned long)sched_restart_cost_max_us());
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
@@ -91,7 +92,11 @@ static void handle_line(const char *line)
     }
 #endif
     else
-        kprintf("gecersiz komut: '%s' (timing | health | ports | inj <1-6> <P1-P4>)", line);
+#if APEX_TEST_BUILD
+        kprintf("gecersiz komut: '%s' (timing | health | ports | inj <1-6> <P1-P4> | hang)", line);
+#else
+        kprintf("gecersiz komut: '%s' (timing | health | ports)", line);
+#endif
 }
 
 /* HM olaylari: konsola (CONSOLE -> P3) ve SD kaydi icin HM_LOG -> P4 (FR-4.6.12) */

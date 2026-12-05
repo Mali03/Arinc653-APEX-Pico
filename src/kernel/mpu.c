@@ -186,10 +186,15 @@ uint32_t apex_fault_c(uint32_t exc, uint32_t *psp, uint32_t *msp)
     bool frame_ok = !(cfsr & ((1u << 4) | (1u << 12) | (1u << 20)));
     uint32_t pc = frame_ok ? psp[6] : 0;
     uint32_t addr = (cfsr & (1u << 7)) ? mmfar : (cfsr & (1u << 15)) ? bfar : pc;
-    if (cfsr & (1u << 20)) /* STKOF: asilan sinir = stack'in alt ucu (PSPLIM) */
+    if (cfsr & (1u << 20)) /* STKOF: asilan sinir = PSPLIM */
     {
-        const apex_cfg_partition_t *p = config_partition(id);
-        addr = sched_partition_stack_top(id) - (p ? p->stack_bytes : 0);
+        addr = sched_partition_stack_limit(id);
+        /* Ozyineleme FreeRTOS'un taşma desenini (stack'in alt 16 kelimesi) ezdi;
+         * olay burada zaten bildirildi, desen yenilenir ki gorev degisimindeki
+         * kontrol ayni tasmayi ikinci kez yakalamasin. */
+        uint32_t *w = (uint32_t *)(uintptr_t)addr;
+        for (int k = 0; k < 16; k++)
+            w[k] = 0xA5A5A5A5u;
     }
 
     mpu_fault_info_t *fi = &s_fault[id - 1];

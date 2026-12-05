@@ -18,6 +18,7 @@ static FIL s_file;
 static bool s_open = false;
 static uint32_t s_boot_no = 0;
 static uint32_t s_since_sync = 0;
+static uint32_t s_error_records = 0; /* yazilan ERROR kayitlari (B5 dogrulamasi) */
 static bool s_sync_pending = false; /* ERROR kaydi yazildi, sync bekliyor */
 
 DWORD get_fattime(void)
@@ -182,7 +183,10 @@ sd_log_status_t sd_log_event(const char *partition,
      * art arda gelen ERROR kayitlari tek f_sync paylasir (FR-4.6.12). */
     s_since_sync++;
     if (level >= SD_LOG_LVL_ERROR)
+    {
         s_sync_pending = true;
+        s_error_records++;
+    }
     else if (s_since_sync >= SD_LOG_SYNC_EVERY)
     {
         s_since_sync = 0;
@@ -191,6 +195,8 @@ sd_log_status_t sd_log_event(const char *partition,
     }
     return SD_LOG_OK;
 }
+
+uint32_t sd_log_error_records(void) { return s_error_records; }
 
 sd_log_status_t sd_log_sync_pending(void)
 {

@@ -10,15 +10,24 @@
 #include "kernel/ports.h"
 #include "kernel/klog.h"
 #include "kernel/mpu.h"
+#include "kernel/hm.h"
 
 /* Faz 3: zaman tablosu zamanlayicisi + 4 partition + cekirdek konsolu. */
 
+/* FreeRTOS gorev degisiminde stack deseni bozuk bulundu (PSPLIM'e takilmayan
+ * tasma). Partition ise HM'ye bildirilir: eylem (yeniden baslatma) zamanlayici
+ * gorevinde, partition tekrar calismadan uygulanir. Cekirdek gorevi ise
+ * kurtarilamaz: guvenli durum (NFR-E-02). */
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 {
-    (void)task;
-    uart_log("STACK OVERFLOW: %s", name);
-    for (;;)
-        tight_loop_contents();
+    uint8_t id = sched_partition_of_task(task);
+    if (id)
+    {
+        hm_report(HM_EV_MEM_VIOLATION, id, sched_partition_stack_limit(id));
+        return;
+    }
+    (void)name;
+    safe_state_enter(SAFE_ERR_FAULT, "cekirdek gorevi stack tasmasi");
 }
 
 static void boot_check_config(void)

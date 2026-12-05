@@ -8,6 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "kernel/partition.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 #define SCHED_JITTER_LIMIT_US 100 /* FR-4.2.9 */
 
@@ -35,6 +37,12 @@ uint8_t sched_current_partition(void);
 
 /* Calisan gorevin partition kimligi (0 = cekirdek gorevi). */
 uint8_t sched_task_partition(void);
+
+/* Gorevin partition kimligi (0 = cekirdek gorevi). */
+uint8_t sched_partition_of_task(TaskHandle_t t);
+
+/* Partition stack'inin PSPLIM degeri (koruma bandinin ustu). */
+uint32_t sched_partition_stack_limit(uint8_t id);
 
 partition_state_t sched_partition_state(uint8_t id);
 
