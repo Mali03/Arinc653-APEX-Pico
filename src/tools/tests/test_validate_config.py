@@ -119,6 +119,11 @@ class RejectedConfig(unittest.TestCase):
         ports[0]["dst"] = [9]
         self.assertRejected(cfg_with(ports=ports), "hedef")
 
+    def test_port_pool_overflow(self):  # FR-4.4: tamponlar cekirdek havuzuna sigmali
+        ports = copy.deepcopy(BASE_CFG["ports"])
+        ports.append({"name": "BIG", "type": "queuing", "max_msg": 128, "depth": 32, "src": 1, "dst": [2]})
+        self.assertRejected(cfg_with(ports=ports), "asiyor")
+
     def test_unknown_hm_action(self):  # FR-4.6.2
         hm = copy.deepcopy(BASE_CFG["hm_table"])
         hm[0]["action"] = "REBOOT"

@@ -22,6 +22,12 @@ typedef enum
     PS_DISABLED,    /* FR-4.6.7: kalici olarak devre disi */
 } partition_state_t;
 
+/* Partition'a ait statik degiskenler kendi bellek bolgesine yerlesir
+ * (partitions_sections.ld: .pN.bss sifirlanir, .pN.data FLASH'tan yuklenir;
+ * acilista ve yeniden baslatmada). */
+#define PARTITION_BSS(n) __attribute__((section(".p" #n ".bss")))
+#define PARTITION_DATA(n) __attribute__((section(".p" #n ".data")))
+
 /* partitions/apps.c: kimlik 1..4 icin uygulamalar (indeks = id-1) */
 extern const partition_app_t g_partition_apps[APEX_MAX_PARTITIONS];
 

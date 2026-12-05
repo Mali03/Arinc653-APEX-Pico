@@ -49,6 +49,9 @@ set(APP_SOURCES
     kernel/sched.c
     kernel/hm.c
     kernel/console.c
+    kernel/ports.c
+    kernel/svc.c
+    apex/apex_stub.c
     partitions/apps.c
     drivers/mpu6050.c
     drivers/uart_log.c
@@ -123,6 +126,7 @@ target_link_libraries(src
         hardware_i2c
         hardware_timer
         hardware_watchdog
+        hardware_exception
         )
 
 pico_add_extra_outputs(src)

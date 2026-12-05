@@ -1,14 +1,13 @@
-/* Faz 3: zaman tablosunu dogrulamak icin gecici partition uygulamalari.
- * Veri, Faz 4'teki APEX portlari gelene kadar cekirdek bellegindeki gecici
- * bir yapi uzerinden aktarilir (kritik bolumle korunur). */
+/* Partition uygulamalari (Faz 4: veri akisi APEX portlari uzerinden).
+ *   P1 MPU6050 -> SENSOR_SAMPLE (sampling) -> P2 hareketli ortalama
+ *   P2 -> PROC_DATA (queuing) -> P3 UART CSV
+ *   P2 -> SD_SAMPLE (sampling) -> P4 SD kaydi
+ * init fonksiyonlari ayricalikli calisir (acilis); main'ler yalniz APEX kullanir. */
 
 #include <stdio.h>
-#include "FreeRTOS.h"
-#include "task.h"
 #include "pico/stdlib.h"
+#include "apex/apex.h"
 #include "kernel/partition.h"
-#include "kernel/sched.h"
-#include "kernel/hm.h"
 #include "drivers/mpu6050.h"
 #include "drivers/sd_log.h"
 
@@ -16,27 +15,26 @@
 #define PIN_SDA 26
 #define PIN_SCL 27
 #define I2C_ERR_THRESHOLD 3 /* FR-4.5.6 */
-#define SD_LOG_EVERY_N 100  /* 1 Hz */
 #define AVG_N 4             /* P2 hareketli ortalama */
+#define SD_LOG_EVERY_N 10   /* P4 periyodu 100 ms -> 1 Hz */
 
 typedef struct
 {
     uint32_t seq;
-    mpu6050_data_t d;
-} sample_t;
+    mpu6050_data_t d; /* 24 B */
+} sample_t;           /* 28 B <= port max_msg 32 */
 
-static sample_t s_raw;  /* P1 -> P2 (gecici, Faz 4: SENSOR_SAMPLE) */
-static sample_t s_proc; /* P2 -> P3/P4 (gecici, Faz 4: PROC_DATA / SD_SAMPLE) */
-static bool s_mpu_ok, s_sd_ok;
+static bool s_mpu_ok PARTITION_BSS(1);
+static bool s_sd_ok PARTITION_BSS(4);
 
-static void put(sample_t *dst, const sample_t *src)
+static apex_port_t port_or_halt(const char *name)
 {
-    taskENTER_CRITICAL();
-    *dst = *src;
-    taskEXIT_CRITICAL();
+    apex_port_t p = 0;
+    if (apex_get_port(name, &p) != APEX_OK)
+        for (;;)
+            apex_periodic_wait(); /* yapilandirma hatasi: partition bir sey yapmaz */
+    return p;
 }
-
-static void get(sample_t *dst, const sample_t *src) { put(dst, src); }
 
 /* ---------------- P1: sensor ---------------- */
 static void p1_init(void)
@@ -48,10 +46,11 @@ static void p1_init(void)
 
 static void p1_main(void)
 {
+    apex_port_t out_port = port_or_halt("SENSOR_SAMPLE");
     sample_t out = {0};
     uint32_t err_run = 0;
     if (!s_mpu_ok)
-        hm_report(HM_EV_SENSOR_MISSING, 1, 0);
+        apex_report_error(APEX_EV_SENSOR_MISSING, 0);
     for (;;)
     {
         mpu6050_raw_t raw;
@@ -60,26 +59,31 @@ static void p1_main(void)
             err_run = 0;
             mpu6050_convert(&raw, &out.d);
             out.seq++;
-            put(&s_raw, &out);
+            apex_write_sampling(out_port, &out, sizeof out);
         }
         else if (s_mpu_ok && ++err_run == I2C_ERR_THRESHOLD)
         {
-            hm_report(HM_EV_I2C_ERROR, 1, err_run);
+            apex_report_error(APEX_EV_I2C_ERROR, err_run);
         }
-        sched_periodic_wait();
+        apex_periodic_wait();
     }
 }
 
 /* ---------------- P2: isleme ---------------- */
 static void p2_main(void)
 {
+    apex_port_t in_port = port_or_halt("SENSOR_SAMPLE");
+    apex_port_t out_port = port_or_halt("PROC_DATA");
+    apex_port_t sd_port = port_or_halt("SD_SAMPLE");
     sample_t hist[AVG_N] = {0};
-    uint32_t n = 0, last_seq = 0;
+    uint32_t n = 0, last_seq = 0, dropped = 0;
     for (;;)
     {
         sample_t in;
-        get(&in, &s_raw);
-        if (in.seq != last_seq)
+        uint16_t len = 0;
+        /* yalniz taze (refresh_ms icinde yazilmis) ve yeni ornek islenir */
+        if (apex_read_sampling(in_port, &in, sizeof in, &len) == APEX_OK && len == sizeof in &&
+            in.seq != last_seq)
         {
             last_seq = in.seq;
             hist[n++ % AVG_N] = in;
@@ -94,28 +98,29 @@ static void p2_main(void)
                 out.d.gy += hist[i].d.gy / k;
                 out.d.gz += hist[i].d.gz / k;
             }
-            put(&s_proc, &out);
+            if (apex_send_queuing(out_port, &out, sizeof out) == APEX_ERR_FULL)
+                dropped++;
+            apex_write_sampling(sd_port, &out, sizeof out);
         }
-        sched_periodic_wait();
+        apex_periodic_wait();
     }
 }
 
 /* ---------------- P3: iletisim (UART CSV) ---------------- */
 static void p3_main(void)
 {
-    uint32_t last_seq = 0;
+    apex_port_t in_port = port_or_halt("PROC_DATA");
     for (;;)
     {
         sample_t s;
-        get(&s, &s_proc);
-        if (s.seq != last_seq)
+        uint16_t len = 0;
+        while (apex_receive_queuing(in_port, &s, sizeof s, &len) == APEX_OK)
         {
-            last_seq = s.seq;
             /* FR-4.5.7, NFR-P-03: tek satir CSV <= 80 bayt */
-            printf("[%8lu] %.3f,%.3f,%.3f,%.1f,%.1f,%.1f\r\n", (unsigned long)(time_us_64() / 1000),
+            printf("[%8lu] %.3f,%.3f,%.3f,%.1f,%.1f,%.1f\r\n", (unsigned long)(apex_get_time() / 1000),
                    s.d.ax, s.d.ay, s.d.az, s.d.gx, s.d.gy, s.d.gz);
         }
-        sched_periodic_wait();
+        apex_periodic_wait();
     }
 }
 
@@ -136,19 +141,21 @@ static void p4_init(void)
 
 static void p4_main(void)
 {
+    apex_port_t in_port = port_or_halt("SD_SAMPLE");
     uint32_t n = 0;
     if (!s_sd_ok)
-        hm_report(HM_EV_SD_MISSING, 4, 0);
+        apex_report_error(APEX_EV_SD_MISSING, 0);
     for (;;)
     {
-        if (s_sd_ok && (++n % SD_LOG_EVERY_N) == 0)
+        sample_t s;
+        uint16_t len = 0;
+        if (s_sd_ok && (++n % SD_LOG_EVERY_N) == 0 &&
+            apex_read_sampling(in_port, &s, sizeof s, &len) == APEX_OK)
         {
-            sample_t s;
-            get(&s, &s_proc);
             sd_log_event("P2_PROC", "SAMPLE", SD_LOG_LVL_INFO, "LOG", "seq=%lu az=%.3f",
                          (unsigned long)s.seq, s.d.az);
         }
-        sched_periodic_wait();
+        apex_periodic_wait();
     }
 }
 

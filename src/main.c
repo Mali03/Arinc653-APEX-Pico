@@ -7,6 +7,7 @@
 #include "kernel/safe_state.h"
 #include "kernel/sched.h"
 #include "kernel/console.h"
+#include "kernel/ports.h"
 
 /* Faz 3: zaman tablosu zamanlayicisi + 4 partition + cekirdek konsolu. */
 
@@ -44,7 +45,8 @@ int main(void)
     uart_log("Sistem baslatiliyor");
     boot_check_config();
 
-    sched_init();    /* partition init'leri (ayricalikli) + gorevler */
+    ports_init();    /* port tamponlari (FR-4.4) */
+    sched_init();    /* partition bellekleri + gorevler */
     sched_start();   /* zaman tablosu */
     console_start();
 

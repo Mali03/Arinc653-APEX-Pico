@@ -8,6 +8,8 @@
 #include "kernel/config.h"
 #include "kernel/hm.h"
 #include "kernel/safe_state.h"
+#include "kernel/svc.h"
+#include "apex/apex.h"
 
 /* Oncelikler: zamanlayici > partition'lar > konsol > idle */
 #define SCHED_PRIO (configMAX_PRIORITIES - 1)
@@ -15,6 +17,8 @@
 #define SCHED_STACK_WORDS 2048 /* partition init'leri (FatFs) bu stack'te calisir */
 #define MAX_EVENTS (2 * APEX_MAX_WINDOWS)
 #define START_DELAY_US 5000 /* ilk major frame baslangicina kadar */
+#define NOTIFY_ALARM (1u << 0)   /* pencere siniri */
+#define NOTIFY_WAIT_REQ (1u << 1) /* partition periodic_wait cagirdi: askiya al */
 
 /* Zaman tablosu olaylari: pencere baslangici (partition 1..4) veya bosluk (0) */
 typedef struct
@@ -53,7 +57,7 @@ static TaskHandle_t s_part_task[APEX_MAX_PARTITIONS];
 static volatile partition_state_t s_state[APEX_MAX_PARTITIONS];
 static part_stats_t s_stats[APEX_MAX_PARTITIONS];
 /* ARINC 653 periyot/is takibi: is, periyot basinda serbest birakilir ve
- * periyot bitmeden sched_periodic_wait() cagirmalidir (FR-4.2.11). */
+ * periyot bitmeden apex_periodic_wait() cagirmalidir (FR-4.2.11). */
 static uint32_t s_period_us[APEX_MAX_PARTITIONS];
 static uint32_t s_job[APEX_MAX_PARTITIONS];
 static uint64_t s_deadline[APEX_MAX_PARTITIONS];
@@ -92,7 +96,7 @@ static void partition_entry(void *arg)
     uint8_t idx = (uint8_t)(uintptr_t)arg;
     g_partition_apps[idx].main();
     for (;;) /* main donmemeli; donerse partition bekler */
-        sched_periodic_wait();
+        apex_periodic_wait();
 }
 
 /* ---------------- zaman tablosu ---------------- */
@@ -135,7 +139,7 @@ static void alarm_cb(uint alarm_num)
     (void)alarm_num;
     s_irq_time = time_us_64();
     BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(s_sched_task, &woken);
+    xTaskNotifyFromISR(s_sched_task, NOTIFY_ALARM, eSetBits, &woken);
     portYIELD_FROM_ISR(woken);
 }
 
@@ -194,14 +198,21 @@ static void start_window(uint8_t id, uint64_t abs_start)
         return; /* STOPPED / DISABLED */
     }
     s_state[i] = PS_RUNNING;
-    vTaskResume(s_part_task[i]);
-    if (st == PS_WAITING)
-        xTaskNotifyGive(s_part_task[i]); /* sched_periodic_wait() doner */
+    vTaskResume(s_part_task[i]); /* periodic_wait SVC'sinden sonrasi devam eder */
+}
+
+/* periodic_wait cagiran (WAITING) partition'lari askiya al */
+static void suspend_waiting(void)
+{
+    for (uint8_t i = 0; i < APEX_MAX_PARTITIONS; i++)
+        if (s_part_task[i] && s_state[i] == PS_WAITING)
+            vTaskSuspend(s_part_task[i]);
 }
 
 static void sched_task(void *arg)
 {
     (void)arg;
+    svc_install(); /* FreeRTOS SVC isleyicisini kurdu; APEX trampolini artik takilabilir */
     /* Partition init'leri: ayricalikli, zaman tablosu baslamadan once. FreeRTOS
      * calisirken yapilir, cunku SDK sem/alarm birlikte calisma katmani (SD surucusu)
      * zamanlayici baslamadan kilitleniyor. */
@@ -221,11 +232,16 @@ static void sched_task(void *arg)
     s_epoch = frame_base;
 
     if (hardware_alarm_set_target((uint)s_alarm, from_us_since_boot(target)))
-        xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+        xTaskNotify(xTaskGetCurrentTaskHandle(), NOTIFY_ALARM, eSetBits);
 
     for (;;)
     {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        uint32_t bits = 0;
+        xTaskNotifyWait(0, 0xFFFFFFFFu, &bits, portMAX_DELAY);
+        if (bits & NOTIFY_WAIT_REQ)
+            suspend_waiting();
+        if (!(bits & NOTIFY_ALARM))
+            continue;
         uint64_t irq_t = s_irq_time;
 
         /* Onceki pencereyi kapat, yenisini ac */
@@ -274,7 +290,7 @@ static void sched_task(void *arg)
             /* Hedef gecmis: hemen isle, kacirilan sinir olarak say */
             s_missed_alarms++;
             s_irq_time = time_us_64();
-            xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+            xTaskNotify(xTaskGetCurrentTaskHandle(), NOTIFY_ALARM, eSetBits);
         }
     }
 }
@@ -308,16 +324,14 @@ void sched_start(void)
         safe_state_enter(SAFE_ERR_SCHEDULER, "zamanlayici gorevi olusturulamadi");
 }
 
-void sched_periodic_wait(void)
+void sched_svc_periodic_wait(uint8_t id)
 {
-    uint8_t id = sched_task_partition();
-    if (!id)
-        return;
+    /* SVC isleyicisinden (oncelik 0x80): partition bloke olmaz, zamanlayici
+     * gorevi SVC donusunde hemen calisip onu askiya alir. */
+    BaseType_t woken = pdFALSE;
     s_state[id - 1] = PS_WAITING;
-    /* Pencere sonunda askiya alinip sonra devam ettirilirse 0 donebilir */
-    while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 0)
-    {
-    }
+    xTaskNotifyFromISR(s_sched_task, NOTIFY_WAIT_REQ, eSetBits, &woken);
+    portYIELD_FROM_ISR(woken);
 }
 
 uint8_t sched_current_partition(void) { return s_current; }

@@ -36,6 +36,7 @@ SRAM_END = 0x20080000         # SCRATCH_X/Y (0x20080000+) cekirdek stack'leri ic
 MAX_MSG = 128
 MAX_DEPTH = 32
 MAX_WINDOWS = 64
+PORT_POOL_BYTES = 8192        # kernel/ports.h ile ayni
 
 PERIPHERALS = {               # bit -> MPU bolgesi kernel/mpu.c'de eslenir
     "I2C0": 0, "I2C1": 1, "SPI0": 2, "SPI1": 3,
@@ -193,6 +194,7 @@ def validate(cfg):
                                   f"Partition: {_name(q)} periyot [{k * per_ms}-{(k + 1) * per_ms} ms]")
 
     # ---- portlar (FR-4.4.1) ----
+    pool = 0
     ports = []
     for p in cfg.get("ports", []):
         name = str(p.get("name", ""))
@@ -224,6 +226,11 @@ def validate(cfg):
             "max_msg": max_msg, "depth": depth if ptype == "queuing" else 1,
             "refresh_ms": refresh,
         })
+        slots = depth if ptype == "queuing" else 1
+        pool += -(-slots * max_msg // 4) * 4 + -(-slots * 2 // 4) * 4
+        if pool > PORT_POOL_BYTES:
+            raise ConfigError(T_PORT, f"port tamponlarinin toplami {PORT_POOL_BYTES} bayti asiyor",
+                              f"Port: {name} (toplam {pool} B)")
 
     # ---- saglik izleme tablosu (FR-4.6.2) ----
     hm = {}

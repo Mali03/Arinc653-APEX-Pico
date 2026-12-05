@@ -17,8 +17,9 @@ void sched_init(void);
 /* Zamanlayici gorevini olusturur; vTaskStartScheduler()'dan once cagrilir. */
 void sched_start(void);
 
-/* Partition: isini bitirdi, bir sonraki penceresine kadar bekler (A2.1). */
-void sched_periodic_wait(void);
+/* APEX_SVC_PERIODIC_WAIT isleyicisi: partition isini bitirdi, sonraki
+ * periyoduna kadar askiya alinir (A2.1). Yalniz SVC baglamindan. */
+void sched_svc_periodic_wait(uint8_t id);
 
 /* Su an penceresi acik olan partition (0 = yok / cekirdek). */
 uint8_t sched_current_partition(void);

@@ -7,6 +7,7 @@
 #include "drivers/uart_drv.h"
 #include "kernel/hm.h"
 #include "kernel/sched.h"
+#include "kernel/ports.h"
 
 #define CONSOLE_PRIO (tskIDLE_PRIORITY + 1) /* partition'larin altinda */
 #define CONSOLE_STACK_WORDS 768
@@ -41,10 +42,12 @@ static void handle_line(const char *line)
         return;
     if (strcmp(line, "timing") == 0)
         sched_print_timing_report();
+    else if (strcmp(line, "ports") == 0)
+        ports_print_report();
     else if (strcmp(line, "health") == 0)
         print_health();
     else
-        printf("gecersiz komut: '%s' (timing | health)\r\n", line);
+        printf("gecersiz komut: '%s' (timing | health | ports)\r\n", line);
 }
 
 static void print_hm_events(void)
