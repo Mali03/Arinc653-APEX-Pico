@@ -1,0 +1,37 @@
+{
+  "_comment": "Statik sistem yapilandirmasi (FR-4.1). Yalniz Sistem Entegratoru degistirir (BR-01). Derlemede tools/validate_config.py ile dogrulanir.",
+
+  "major_frame_ms": 100,
+  "minor_frame_ms": 10,
+
+  "partitions": [
+    { "id": 1, "name": "P1_SENSOR", "stack_bytes": 8192,  "mem_base": "0x20060000", "mem_size": "0x4000", "peripherals": ["I2C1"] },
+    { "id": 2, "name": "P2_PROC",   "stack_bytes": 8192,  "mem_base": "0x20064000", "mem_size": "0x4000", "peripherals": [] },
+    { "id": 3, "name": "P3_COMM",   "stack_bytes": 8192,  "mem_base": "0x20068000", "mem_size": "0x4000", "peripherals": ["UART0"] },
+    { "id": 4, "name": "P4_LOGGER", "stack_bytes": 16384, "mem_base": "0x2006C000", "mem_size": "0x8000", "peripherals": ["SPI0", "SIO"] }
+  ],
+
+  "schedule": [
+    { "partition": 1, "offset_ms": 0, "duration_ms": 2, "every_minor": true },
+    { "partition": 2, "offset_ms": 2, "duration_ms": 2, "every_minor": true },
+    { "partition": 3, "offset_ms": 4, "duration_ms": 2, "every_minor": true },
+    { "partition": 4, "offset_ms": 6, "duration_ms": 4, "every_minor": true }
+  ],
+
+  "ports": [
+    { "name": "SENSOR_SAMPLE", "type": "sampling", "max_msg": 32, "refresh_ms": 30,  "src": 1, "dst": [2] },
+    { "name": "PROC_DATA",     "type": "queuing",  "max_msg": 32, "depth": 16,       "src": 2, "dst": [3] },
+    { "name": "CONSOLE",       "type": "queuing",  "max_msg": 96, "depth": 32,       "src": 0, "dst": [3] },
+    { "name": "HM_LOG",        "type": "queuing",  "max_msg": 120, "depth": 16,      "src": 0, "dst": [4] },
+    { "name": "SD_SAMPLE",     "type": "sampling", "max_msg": 32, "refresh_ms": 1000, "src": 2, "dst": [4] }
+  ],
+
+  "hm_table": [
+    { "event": "TIME_OVERRUN",  "action": "LOG" },
+    { "event": "MEM_VIOLATION", "action": "RESTART" },
+    { "event": "PORT_UNAUTH",   "action": "LOG" },
+    { "event": "I2C_ERROR",     "action": "LOG" },
+    { "event": "SD_MISSING",    "action": "LOG" },
+    { "event": "SENSOR_MISSING","action": "LOG" }
+  ]
+}

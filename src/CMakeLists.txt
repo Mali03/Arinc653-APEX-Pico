@@ -44,12 +44,29 @@ include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2350_ARM_NTZ/FreeRTOS_
 
 set(APP_SOURCES
     main.c
+    kernel/config.c
+    kernel/safe_state.c
     drivers/mpu6050.c
     drivers/uart_log.c
     drivers/sd_log.c
 )
 
-add_executable(src ${APP_SOURCES})
+# ---- Statik yapilandirma: derleme zamaninda dogrula, blob + CRC-32 uret (FR-4.1.5 - 4.1.10) ----
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+option(APEX_CORRUPT_CFG_TEST "Test: imaja yanlis CRC yaz (FR-4.1.12 guvenli durum)" OFF)
+set(APEX_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(APEX_VALIDATOR_ARGS ${CMAKE_CURRENT_LIST_DIR}/config/system.json --out-dir ${APEX_GEN_DIR})
+if (APEX_CORRUPT_CFG_TEST)
+    list(APPEND APEX_VALIDATOR_ARGS --corrupt-crc)
+endif()
+add_custom_command(
+    OUTPUT ${APEX_GEN_DIR}/config_gen.c ${APEX_GEN_DIR}/partitions.ld
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/validate_config.py ${APEX_VALIDATOR_ARGS}
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/config/system.json ${CMAKE_CURRENT_LIST_DIR}/tools/validate_config.py
+    COMMENT "Yapilandirma dogrulaniyor (system.json)"
+    VERBATIM)
+
+add_executable(src ${APP_SOURCES} ${APEX_GEN_DIR}/config_gen.c)
 
 # NFR-K-03: kendi kaynaklarimiz uyarisiz derlenmeli (SDK ve kutuphaneler haric)
 set_source_files_properties(${APP_SOURCES} PROPERTIES

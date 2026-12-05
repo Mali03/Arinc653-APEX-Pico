@@ -5,6 +5,8 @@
 #include "drivers/uart_log.h"
 #include "drivers/mpu6050.h"
 #include "drivers/sd_log.h"
+#include "kernel/config.h"
+#include "kernel/safe_state.h"
 
 /* Faz 1: FreeRTOS uzerinde sensor gorevi + nabiz gorevi.
  * Partition/zaman tablosu yapisi sonraki fazlarda bu dosyanin yerini alacak. */
@@ -118,11 +120,31 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
         tight_loop_contents();
 }
 
+static void boot_check_config(void)
+{
+    // FR-4.1.11 - 4.1.14: CRC-32 dogrulamasi, basarisizsa guvenli durum
+    switch (config_load())
+    {
+    case APEX_CFG_OK:
+        break;
+    case APEX_CFG_ERR_CRC:
+        safe_state_enter(SAFE_ERR_CONFIG_CRC, "yapilandirma CRC-32 uyusmuyor");
+    case APEX_CFG_ERR_FORMAT:
+        safe_state_enter(SAFE_ERR_CONFIG_FORMAT, "yapilandirma bicimi bozuk");
+    default:
+        safe_state_enter(SAFE_ERR_CONFIG_LIMITS, "yapilandirma sinirlari asiyor");
+    }
+    uart_log("Yapilandirma dogrulandi: %u partition, major frame %u ms, minor frame %u ms, CRC=0x%08lX",
+             g_config.n_partitions, g_config.major_ms, g_config.minor_ms,
+             (unsigned long)g_config.crc);
+}
+
 int main(void)
 {
     uart_log_init();
     sleep_ms(2000);
     uart_log("Sistem baslatiliyor");
+    boot_check_config();
 
     xTaskCreateStatic(sensor_task, "sensor", SENSOR_STACK_WORDS, NULL,
                       tskIDLE_PRIORITY + 2, s_sensor_stack, &s_sensor_tcb);
