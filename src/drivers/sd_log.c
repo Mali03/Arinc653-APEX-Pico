@@ -12,6 +12,8 @@
 
 #define SD_LOG_SYNC_EVERY 10
 #define SD_LOG_LINE_MAX 128
+#define SD_INIT_ATTEMPTS 3   /* acilista kart baslatma denemesi */
+#define SD_INIT_RETRY_MS 50  /* denemeler arasi bekleme */
 
 static FATFS s_fs;
 static FIL s_file;
@@ -20,6 +22,7 @@ static uint32_t s_boot_no = 0;
 static uint32_t s_since_sync = 0;
 static uint32_t s_error_records = 0; /* yazilan ERROR kayitlari (B5 dogrulamasi) */
 static bool s_sync_pending = false; /* ERROR kaydi yazildi, sync bekliyor */
+static int s_last_fr = 0;           /* son basarisiz FatFs sonucu (tani icin) */
 
 DWORD get_fattime(void)
 {
@@ -78,8 +81,23 @@ sd_log_status_t sd_log_init(void)
 {
     if (s_open) /* yeniden baslatmada (FR-4.6.4) ayni dosyaya devam */
         return SD_LOG_OK;
-    if (f_mount(&s_fs, LOG_VOLUME, 1) != FR_OK)
+    /* Watchdog reseti SD kartin gucunu kesmez: kart yarim kalmis bir aktarimin
+     * ortasinda kalmis olabilir ve ilk baslatmayi reddedebilir. Basarisiz
+     * baslatmadan sonra surucu karti yine STA_NOINIT sayar; f_mount tekrar
+     * cagrilinca baslatma sirasi (74+ saat, CMD0, CMD8, ACMD41) bastan yapilir. */
+    FRESULT fr = FR_NOT_READY;
+    for (int attempt = 0; attempt < SD_INIT_ATTEMPTS; attempt++)
+    {
+        fr = f_mount(&s_fs, LOG_VOLUME, 1);
+        if (fr == FR_OK)
+            break;
+        busy_wait_ms(SD_INIT_RETRY_MS);
+    }
+    if (fr != FR_OK)
+    {
+        s_last_fr = (int)fr;
         return SD_LOG_ERR_MOUNT;
+    }
 
     uint32_t max_no = 0;
     sd_log_status_t st = scan_max_boot_no(&max_no);
@@ -91,8 +109,12 @@ sd_log_status_t sd_log_init(void)
     char name[32];
     snprintf(name, sizeof name, LOG_VOLUME "/" LOG_NAME_FMT, (unsigned long)s_boot_no);
 
-    if (f_open(&s_file, name, FA_WRITE | FA_CREATE_NEW) != FR_OK)
+    fr = f_open(&s_file, name, FA_WRITE | FA_CREATE_NEW);
+    if (fr != FR_OK)
+    {
+        s_last_fr = (int)fr;
         return SD_LOG_ERR_OPEN;
+    }
     s_open = true;
 
     UINT bw;
@@ -105,6 +127,8 @@ sd_log_status_t sd_log_init(void)
 
     return SD_LOG_OK;
 }
+
+int sd_log_last_fresult(void) { return s_last_fr; }
 
 sd_log_status_t sd_log_write(const char *line)
 {

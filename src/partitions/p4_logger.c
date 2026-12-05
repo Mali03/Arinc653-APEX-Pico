@@ -13,7 +13,8 @@ static bool s_sd_ok PARTITION_BSS(4);
 
 void p4_init(void)
 {
-    s_sd_ok = (sd_log_init() == SD_LOG_OK);
+    sd_log_status_t st = sd_log_init();
+    s_sd_ok = (st == SD_LOG_OK);
     if (s_sd_ok)
     {
         klog("[P4] SD log hazir, boot=%lu", (unsigned long)sd_log_boot_no());
@@ -21,7 +22,8 @@ void p4_init(void)
     }
     else
     {
-        klog("[P4] SD log baslatilamadi, SD'siz devam ediliyor");
+        klog("[P4] SD log baslatilamadi (kod=%d, fr=%d), SD'siz devam ediliyor", (int)st,
+             sd_log_last_fresult());
     }
 }
 

@@ -45,4 +45,7 @@ sd_log_status_t sd_log_event(const char *partition,
                              const char *fmt, ...)
     __attribute__((format(printf, 5, 6)));
 
+/* Son basarisiz FatFs FRESULT kodu (0 = yok); acilis hatasinin tanisi icin */
+int sd_log_last_fresult(void);
+
 #endif
