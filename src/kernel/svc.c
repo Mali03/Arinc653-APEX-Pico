@@ -12,6 +12,7 @@
 #include "kernel/ports.h"
 #include "kernel/sched.h"
 #include "kernel/inject.h"
+#include "kernel/mpu.h"
 
 /* SVC onceligi: FreeRTOS "FromISR" API'lerini cagirabilmek icin
  * configMAX_SYSCALL_INTERRUPT_PRIORITY (16) ve ustu; zamanlayici alarmiyla ayni. */
@@ -87,6 +88,10 @@ void svc_dispatch(uint32_t *f, uint32_t num)
         f[1] = (uint32_t)(t >> 32);
         return;
     }
+    case APEX_SVC_INIT_DONE:
+        sched_svc_init_done(pid);
+        mpu_end_init_phase(pid); /* SVC donusunde thread modu yetkisiz */
+        return;
     case APEX_SVC_PARTITION_ID:
         f[0] = pid;
         return;

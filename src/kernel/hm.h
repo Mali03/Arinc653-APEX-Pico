@@ -23,6 +23,10 @@ typedef struct
  * ve kayip olay sayaci artar (FR-4.6.9). */
 void hm_report(hm_event_t ev, uint8_t partition, uint32_t detail);
 
+/* Zamanlayici gorevi: partition icin bekleyen eylemi alir ve temizler
+ * (HM_ACT_LOG = yok). *t_us: eylemi doguran olayin zamani. */
+hm_action_t hm_take_action(uint8_t partition, uint64_t *t_us);
+
 /* Kuyruktan bir kayit alir (konsol/kayit gorevi). */
 bool hm_pop(hm_record_t *out);
 

@@ -44,6 +44,7 @@ typedef struct
 
 static mpu_set_t s_sets[APEX_MAX_PARTITIONS];
 static bool s_unpriv[APEX_MAX_PARTITIONS];
+static volatile bool s_init_phase[APEX_MAX_PARTITIONS];
 static mpu_fault_info_t s_fault[APEX_MAX_PARTITIONS];
 static uint8_t s_loaded; /* su an yuklu set (0 = yok) */
 
@@ -104,12 +105,26 @@ static void load_set(uint8_t id)
 void apex_on_task_switched_in(void)
 {
     uint8_t id = sched_task_partition();
-    bool unpriv = id && s_unpriv[id - 1];
+    bool unpriv = id && s_unpriv[id - 1] && !s_init_phase[id - 1];
     load_set(unpriv ? id : 0);
     uint32_t c;
     __asm volatile("mrs %0, control" : "=r"(c));
     c = unpriv ? (c | 1u) : (c & ~1u); /* CONTROL.nPRIV: thread modu yetkisi */
     __asm volatile("msr control, %0\n isb" : : "r"(c) : "memory");
+}
+
+void mpu_begin_init_phase(uint8_t id) { s_init_phase[id - 1] = true; }
+
+void mpu_end_init_phase(uint8_t id)
+{
+    s_init_phase[id - 1] = false;
+    if (s_unpriv[id - 1])
+    {
+        load_set(id);
+        uint32_t c;
+        __asm volatile("mrs %0, control" : "=r"(c));
+        __asm volatile("msr control, %0\n isb" : : "r"(c | 1u) : "memory");
+    }
 }
 
 /* ---------------- hata isleme (FR-4.3.6 - 4.3.9, 4.3.12) ---------------- */

@@ -21,6 +21,9 @@ void sched_start(void);
  * periyoduna kadar askiya alinir (A2.1). Yalniz SVC baglamindan. */
 void sched_svc_periodic_wait(uint8_t id);
 
+/* APEX_SVC_INIT_DONE: yeniden baslatma init'i bitti (sure asimi takibi baslar). */
+void sched_svc_init_done(uint8_t id);
+
 /* Hata isleyicisinden: partition'i STOPPED yapar ve askiya aldirir. */
 void sched_partition_fault_stop(uint8_t id);
 
@@ -34,6 +37,11 @@ uint8_t sched_current_partition(void);
 uint8_t sched_task_partition(void);
 
 partition_state_t sched_partition_state(uint8_t id);
+
+/* HM yeniden baslatma istatistikleri (FR-4.6.4 - 4.6.7) */
+uint32_t sched_restart_count(uint8_t id);
+uint32_t sched_restart_latency_max_us(void);
+uint32_t sched_restart_cost_max_us(void);
 
 /* Tamamlanan major frame sayisi. */
 uint32_t sched_major_frames(void);

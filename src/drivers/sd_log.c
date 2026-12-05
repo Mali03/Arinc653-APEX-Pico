@@ -18,6 +18,7 @@ static FIL s_file;
 static bool s_open = false;
 static uint32_t s_boot_no = 0;
 static uint32_t s_since_sync = 0;
+static bool s_sync_pending = false; /* ERROR kaydi yazildi, sync bekliyor */
 
 DWORD get_fattime(void)
 {
@@ -74,6 +75,8 @@ static sd_log_status_t scan_max_boot_no(uint32_t *max_no)
 
 sd_log_status_t sd_log_init(void)
 {
+    if (s_open) /* yeniden baslatmada (FR-4.6.4) ayni dosyaya devam */
+        return SD_LOG_OK;
     if (f_mount(&s_fs, LOG_VOLUME, 1) != FR_OK)
         return SD_LOG_ERR_MOUNT;
 
@@ -175,11 +178,25 @@ sd_log_status_t sd_log_event(const char *partition,
         return st;
 
     /* 4) flush politikasi */
+    /* ERROR: cagiran sd_log_sync_pending() ile ayni periyotta sync eder;
+     * art arda gelen ERROR kayitlari tek f_sync paylasir (FR-4.6.12). */
     s_since_sync++;
-    if (level >= SD_LOG_LVL_ERROR || s_since_sync >= SD_LOG_SYNC_EVERY)
+    if (level >= SD_LOG_LVL_ERROR)
+        s_sync_pending = true;
+    else if (s_since_sync >= SD_LOG_SYNC_EVERY)
     {
         s_since_sync = 0;
+        s_sync_pending = false;
         return sd_log_flush();
     }
     return SD_LOG_OK;
+}
+
+sd_log_status_t sd_log_sync_pending(void)
+{
+    if (!s_sync_pending)
+        return SD_LOG_OK;
+    s_sync_pending = false;
+    s_since_sync = 0;
+    return sd_log_flush();
 }

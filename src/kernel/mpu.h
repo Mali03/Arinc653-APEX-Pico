@@ -26,6 +26,11 @@ typedef struct
 } mpu_fault_info_t;
 
 const mpu_fault_info_t *mpu_fault_info(uint8_t id);
+
+/* Yeniden baslatma: partition init'i kendi gorevinde AYRICALIKLI calisir;
+ * init bitince (APEX_SVC_INIT_DONE) yetkisiz moda gecer. */
+void mpu_begin_init_phase(uint8_t id);
+void mpu_end_init_phase(uint8_t id); /* SVC isleyicisinden */
 const char *mpu_fault_kind(uint32_t cfsr);
 
 #endif

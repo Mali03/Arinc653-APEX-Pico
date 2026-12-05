@@ -6,6 +6,9 @@
 #include "task.h"
 #include "pico/stdlib.h"
 #include "hardware/timer.h"
+#include "hardware/watchdog.h"
+#include "kernel/mpu.h"
+#include "apex/apex_svc.h"
 #include "kernel/config.h"
 #include "kernel/hm.h"
 #include "kernel/safe_state.h"
@@ -23,6 +26,9 @@
  * yok; TIMER0 kesmesi INTR'yi yazamazdi. Zaman tablosu TIMER1 saatiyle isler. */
 #define SCHED_TIMER timer1_hw
 static inline uint64_t now_us(void) { return timer_time_us_64(SCHED_TIMER); }
+#define WATCHDOG_MS 200          /* NFR-E-03: her major frame'de beslenir */
+#define RESTART_LIMIT 3          /* FR-4.6.7: bu kadar yeniden baslatma ... */
+#define RESTART_WINDOW_FRAMES 10 /* ... bu kadar major frame icinde -> devre disi */
 #define START_DELAY_US 5000 /* ilk major frame baslangicina kadar */
 #define NOTIFY_ALARM (1u << 0)   /* pencere siniri */
 #define NOTIFY_WAIT_REQ (1u << 1) /* partition periodic_wait cagirdi: askiya al */
@@ -70,6 +76,14 @@ static uint32_t s_job[APEX_MAX_PARTITIONS];
 static uint64_t s_deadline[APEX_MAX_PARTITIONS];
 static bool s_overrun_reported[APEX_MAX_PARTITIONS];
 static uint64_t s_epoch;
+/* Yeniden baslatma (FR-4.6.4 - 4.6.7) */
+static volatile bool s_in_init[APEX_MAX_PARTITIONS];  /* init calisiyor: sure asimi sayilmaz */
+static volatile bool s_restart_pending[APEX_MAX_PARTITIONS]; /* sonraki penceresinin basinda */
+static uint64_t s_restart_event_t[APEX_MAX_PARTITIONS];
+static uint32_t s_restarts[APEX_MAX_PARTITIONS];
+static uint32_t s_restart_frame[APEX_MAX_PARTITIONS][RESTART_LIMIT];
+static uint32_t s_restart_lat_max_us; /* olay -> partition yeniden kuruldu */
+static uint32_t s_restart_cost_us, s_restart_cost_max_us; /* yeniden kurma isinin suresi */
 
 static StaticTask_t s_sched_tcb;
 static StackType_t s_sched_stack[SCHED_STACK_WORDS];
@@ -105,6 +119,19 @@ static void partition_entry(void *arg)
     for (;;) /* main donmemeli; donerse partition bekler */
         apex_periodic_wait();
 }
+
+/* Yeniden baslatilan partition'in girisi: init kendi penceresinde ve
+ * AYRICALIKLI calisir (mpu init fazi), sonra SVC ile yetkisiz moda gecer. */
+static void partition_restart_entry(void *arg)
+{
+    uint8_t idx = (uint8_t)(uintptr_t)arg;
+    if (g_partition_apps[idx].init)
+        g_partition_apps[idx].init();
+    __asm volatile("svc %0" : : "i"(APEX_SVC_INIT_DONE) : "memory");
+    partition_entry(arg);
+}
+
+void sched_svc_init_done(uint8_t id) { s_in_init[id - 1] = false; }
 
 /* ---------------- zaman tablosu ---------------- */
 
@@ -176,15 +203,28 @@ static void end_window(uint8_t id, uint64_t now, uint64_t next_same_abs)
     {
         s_state[i] = PS_PREEMPTED;
         /* Periyot bitmeden baska penceresi yoksa isi yetisemez: hemen bildir */
-        if (next_same_abs >= s_deadline[i])
+        if (next_same_abs >= s_deadline[i] && !s_in_init[i])
             report_overrun(i, now);
     }
     vTaskSuspend(s_part_task[i]);
 }
 
+static void partition_restart(uint8_t i, uint64_t t_event);
+
 static void start_window(uint8_t id, uint64_t abs_start)
 {
     uint8_t i = id - 1;
+    if (s_restart_pending[i])
+    {
+        /* Yeniden kurma suresi bu partition'in penceresinden harcanir; pencere
+         * baslangic sapmasindan ayri tutulur (s_restart_cost_us). */
+        uint64_t t0 = now_us();
+        s_restart_pending[i] = false;
+        partition_restart(i, s_restart_event_t[i]);
+        s_restart_cost_us = (uint32_t)(now_us() - t0);
+        if (s_restart_cost_us > s_restart_cost_max_us)
+            s_restart_cost_max_us = s_restart_cost_us;
+    }
     partition_state_t st = s_state[i];
     uint32_t job = (uint32_t)((abs_start - s_epoch) / s_period_us[i]);
     switch (st)
@@ -198,8 +238,10 @@ static void start_window(uint8_t id, uint64_t abs_start)
         new_job(i, job);
         break;
     case PS_PREEMPTED:
-        if (job != s_job[i])
+        if (job != s_job[i] && !s_in_init[i])
             report_overrun(i, abs_start); /* yeni periyot geldi, eski is surmekte */
+        if (s_in_init[i])
+            new_job(i, job); /* init suresince is takibi yeni periyoda kayar */
         break;
     default:
         return; /* STOPPED / DISABLED */
@@ -214,6 +256,73 @@ static void suspend_waiting(void)
     for (uint8_t i = 0; i < APEX_MAX_PARTITIONS; i++)
         if (s_part_task[i] && (s_state[i] == PS_WAITING || s_state[i] == PS_STOPPED || s_state[i] == PS_DISABLED))
             vTaskSuspend(s_part_task[i]);
+}
+
+static void create_task(uint8_t i, bool restart);
+
+/* FR-4.6.4 - 4.6.7: partition bastan kurulur. Zamanlayici gorevinde, pencere
+ * sinirinda calisir; partition o an calismiyordur. */
+static void partition_restart(uint8_t i, uint64_t t_event)
+{
+    const apex_cfg_partition_t *p = config_partition(i + 1);
+    if (!p || s_state[i] == PS_DISABLED)
+        return;
+
+    /* son RESTART_LIMIT yeniden baslatma RESTART_WINDOW_FRAMES icindeyse devre disi */
+    uint32_t n = s_restarts[i]++;
+    s_restart_frame[i][n % RESTART_LIMIT] = s_major_frames;
+    if (n + 1 >= RESTART_LIMIT &&
+        s_major_frames - s_restart_frame[i][(n + 1) % RESTART_LIMIT] < RESTART_WINDOW_FRAMES)
+    {
+        s_state[i] = PS_DISABLED;
+        vTaskSuspend(s_part_task[i]);
+        klog("[HM] P%u %u major frame icinde %u. yeniden baslatma istegi: DEVRE DISI (FR-4.6.7)",
+             i + 1, RESTART_WINDOW_FRAMES, RESTART_LIMIT);
+        return;
+    }
+
+    vTaskDelete(s_part_task[i]); /* statik: TCB/stack serbest birakilmaz, hemen yeniden kullanilir */
+    partition_mem_reset(i);      /* .data FLASH'tan, .bss sifir (FR-4.6.5) */
+    s_in_init[i] = true;
+    mpu_begin_init_phase(i + 1);
+    create_task(i, true);
+    s_state[i] = PS_DORMANT;
+    s_overrun_reported[i] = false;
+
+    uint64_t now = time_us_64();
+    uint32_t lat = now > t_event ? (uint32_t)(now - t_event) : 0;
+    if (lat > s_restart_lat_max_us)
+        s_restart_lat_max_us = lat;
+    klog("[HM] P%u yeniden baslatildi (#%lu, olaydan %lu us sonra)", i + 1,
+         (unsigned long)s_restarts[i], (unsigned long)lat);
+}
+
+static void apply_hm_actions(void)
+{
+    for (uint8_t n = 0; n < g_config.n_partitions; n++)
+    {
+        uint8_t i = g_config.partitions[n].id - 1;
+        uint64_t t = 0;
+        hm_action_t a = hm_take_action(i + 1, &t);
+        if (a == HM_ACT_RESTART && !s_restart_pending[i])
+        {
+            /* Is, partition'in KENDI penceresinin basinda yapilir: maliyet ona
+             * yazilir, diger partition'larin pencere baslangici gecikmez. */
+            s_restart_pending[i] = true;
+            s_restart_event_t[i] = t;
+            if (s_state[i] != PS_DISABLED)
+            {
+                s_state[i] = PS_STOPPED; /* yeniden kurulana kadar calismaz */
+                vTaskSuspend(s_part_task[i]);
+            }
+        }
+        else if (a == HM_ACT_STOP && s_state[i] != PS_DISABLED)
+        {
+            s_state[i] = PS_STOPPED;
+            vTaskSuspend(s_part_task[i]);
+            klog("[HM] P%u durduruldu", i + 1);
+        }
+    }
 }
 
 static void sched_task(void *arg)
@@ -231,6 +340,7 @@ static void sched_task(void *arg)
     }
     klog("Zaman tablosu basliyor: %lu olay / %u ms major frame", (unsigned long)s_n_events, g_config.major_ms);
     klog_set_running(); /* bundan sonra cekirdek mesajlari CONSOLE portu -> P3 */
+    watchdog_enable(WATCHDOG_MS, true); /* hata ayiklayicida durunca sayma */
 
     uint64_t frame_base = now_us() + START_DELAY_US;
     uint32_t idx = 0;
@@ -250,6 +360,7 @@ static void sched_task(void *arg)
         if (!(bits & NOTIFY_ALARM))
             continue;
         uint64_t irq_t = s_irq_time;
+        apply_hm_actions(); /* olaydan en gec bir pencere sonra (FR-4.6.4) */
 
         /* Onceki pencereyi kapat, yenisini ac */
         uint8_t next = s_events[idx].partition;
@@ -262,7 +373,8 @@ static void sched_task(void *arg)
             cur_next_same = frame_base + s_events[idx].next_same_us;
         }
 
-        uint64_t now = now_us();
+        uint64_t now = now_us() - s_restart_cost_us;
+        s_restart_cost_us = 0;
         uint32_t jitter = now > target ? (uint32_t)(now - target) : 0;
         uint32_t irq_lat = irq_t > target ? (uint32_t)(irq_t - target) : 0;
         uint32_t sw = now > irq_t ? (uint32_t)(now - irq_t) : 0;
@@ -290,6 +402,7 @@ static void sched_task(void *arg)
             idx = 0;
             frame_base += s_major_us;
             s_major_frames++;
+            watchdog_update(); /* NFR-E-03 */
         }
         target = frame_base + s_events[idx].offset_us;
         if (timer_hardware_alarm_set_target(SCHED_TIMER, (uint)s_alarm, from_us_since_boot(target)))
@@ -301,6 +414,19 @@ static void sched_task(void *arg)
         }
     }
 }
+
+static void create_task(uint8_t i, bool restart)
+{
+    const apex_cfg_partition_t *p = config_partition(i + 1);
+    s_part_task[i] = xTaskCreateStatic(restart ? partition_restart_entry : partition_entry, p->name, p->stack_bytes / sizeof(StackType_t),
+                                       (void *)(uintptr_t)i, PART_PRIO, (StackType_t *)k_stack[i],
+                                       &s_part_tcb[i]);
+    vTaskSuspend(s_part_task[i]); /* ilk penceresine kadar */
+}
+
+uint32_t sched_restart_count(uint8_t id) { return (id >= 1 && id <= APEX_MAX_PARTITIONS) ? s_restarts[id - 1] : 0; }
+uint32_t sched_restart_latency_max_us(void) { return s_restart_lat_max_us; }
+uint32_t sched_restart_cost_max_us(void) { return s_restart_cost_max_us; }
 
 /* ---------------- genel API ---------------- */
 
@@ -314,10 +440,7 @@ void sched_init(void)
         uint8_t i = p->id - 1;
         partition_mem_reset(i);
         s_period_us[i] = (uint32_t)p->period_ms * 1000u;
-        s_part_task[i] = xTaskCreateStatic(partition_entry, p->name, p->stack_bytes / sizeof(StackType_t),
-                                           (void *)(uintptr_t)i, PART_PRIO, (StackType_t *)k_stack[i],
-                                           &s_part_tcb[i]);
-        vTaskSuspend(s_part_task[i]); /* ilk penceresine kadar */
+        create_task(i, false);
         s_state[i] = PS_DORMANT;
     }
 }

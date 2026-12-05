@@ -44,7 +44,7 @@ mpu6050_status_t mpu6050_init(i2c_inst_t *i2c, uint sda, uint scl)
 
     if (!reg_write(MPU6050_REG_PWR_MGMT_1, 0x00))
         return MPU6050_ERR_I2C;
-    sleep_ms(100);
+    busy_wait_ms(100); /* yeniden baslatmada partition penceresinde de dogru sure */
 
     return MPU6050_OK;
 }

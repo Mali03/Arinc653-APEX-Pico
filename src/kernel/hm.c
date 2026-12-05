@@ -6,6 +6,8 @@
 static hm_record_t s_queue[HM_QUEUE_LEN];
 static volatile uint32_t s_head, s_tail; /* head: yazma, tail: okuma */
 static volatile uint32_t s_total, s_lost;
+static volatile uint8_t s_pending_act[APEX_MAX_PARTITIONS + 1]; /* en agir eylem */
+static volatile uint64_t s_pending_t[APEX_MAX_PARTITIONS + 1];
 
 static const char *const k_event_names[APEX_HM_EVENT_COUNT] = {
     "TIME_OVERRUN", "MEM_VIOLATION", "PORT_UNAUTH", "I2C_ERROR", "SD_MISSING", "SENSOR_MISSING",
@@ -26,6 +28,13 @@ void hm_report(hm_event_t ev, uint8_t partition, uint32_t detail)
 {
     uint32_t irq = save_and_disable_interrupts();
     s_total++;
+    /* Eylem kuyruktan bagimsiz kaydedilir: kuyruk dolu olsa da uygulanir */
+    uint8_t act = (uint8_t)(ev < APEX_HM_EVENT_COUNT ? g_config.hm_action[ev] : HM_ACT_LOG);
+    if (partition <= APEX_MAX_PARTITIONS && act > s_pending_act[partition])
+    {
+        s_pending_act[partition] = act;
+        s_pending_t[partition] = time_us_64();
+    }
     if (s_head - s_tail >= HM_QUEUE_LEN)
     {
         s_lost++; /* A6.3: yeni olay atilir */
@@ -42,6 +51,18 @@ void hm_report(hm_event_t ev, uint8_t partition, uint32_t detail)
         s_head++;
     }
     restore_interrupts(irq);
+}
+
+hm_action_t hm_take_action(uint8_t partition, uint64_t *t_us)
+{
+    if (partition > APEX_MAX_PARTITIONS)
+        return HM_ACT_LOG;
+    uint32_t irq = save_and_disable_interrupts();
+    hm_action_t a = (hm_action_t)s_pending_act[partition];
+    *t_us = s_pending_t[partition];
+    s_pending_act[partition] = HM_ACT_LOG;
+    restore_interrupts(irq);
+    return a;
 }
 
 bool hm_pop(hm_record_t *out)

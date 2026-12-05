@@ -13,5 +13,6 @@
 #define APEX_SVC_RECEIVE_QUEUING 0x87
 #define APEX_SVC_REPORT_ERROR 0x88
 #define APEX_SVC_INJECT_POLL 0x89 /* yalniz APEX_TEST_BUILD */
+#define APEX_SVC_INIT_DONE 0x8A   /* yeniden baslatma: init bitti, yetkisiz moda gec */
 
 #endif

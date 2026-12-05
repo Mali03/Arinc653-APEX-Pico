@@ -12,6 +12,7 @@
 #include "kernel/mpu.h"
 #include "kernel/inject.h"
 #include <stdlib.h>
+#include "hardware/sync.h"
 
 #define CONSOLE_PRIO (tskIDLE_PRIORITY + 1) /* partition'larin altinda */
 #define CONSOLE_STACK_WORDS 768
@@ -35,13 +36,15 @@ static void print_health(void)
             (unsigned long)hm_lost_events(), (unsigned long)s_hm_log_dropped);
     kprintf("uart_atilan=%lu, klog_atilan=%lu", (unsigned long)uart_drv_dropped(),
             (unsigned long)klog_dropped());
+    kprintf("yeniden baslatma: olay->kurulum max=%lu us, kurma isi max=%lu us",
+            (unsigned long)sched_restart_latency_max_us(), (unsigned long)sched_restart_cost_max_us());
     for (uint8_t n = 0; n < g_config.n_partitions; n++)
     {
         const apex_cfg_partition_t *p = &g_config.partitions[n];
         const mpu_fault_info_t *fi = mpu_fault_info(p->id);
-        kprintf("P%u %-16s %-9s %s ihlal=%lu son=0x%08lX", p->id, p->name,
+        kprintf("P%u %-10s %-9s %-11s ihlal=%lu son=0x%08lX yb=%lu", p->id, p->name,
                 state_name(sched_partition_state(p->id)), p->privileged ? "ayricalikli" : "yetkisiz",
-                (unsigned long)fi->count, (unsigned long)fi->addr);
+                (unsigned long)fi->count, (unsigned long)fi->addr, (unsigned long)sched_restart_count(p->id));
     }
 }
 
@@ -76,6 +79,17 @@ static void handle_line(const char *line)
         handle_inject(line + 4);
     else if (strcmp(line, "health") == 0)
         print_health();
+#if APEX_TEST_BUILD
+    else if (strcmp(line, "hang") == 0)
+    {
+        /* NFR-E-03 testi: cekirdek kilitlenir, watchdog 200 ms sonra resetler */
+        klog("[TEST] cekirdek kilitleniyor (kesmeler kapali)");
+        vTaskDelay(pdMS_TO_TICKS(50)); /* mesaj UART'a ulassin */
+        (void)save_and_disable_interrupts();
+        for (;;)
+            __asm volatile("nop");
+    }
+#endif
     else
         kprintf("gecersiz komut: '%s' (timing | health | ports | inj <1-6> <P1-P4>)", line);
 }

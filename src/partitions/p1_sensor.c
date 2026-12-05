@@ -2,6 +2,7 @@
  * SENSOR_SAMPLE sampling portuna yazar (FR-4.5.3). Art arda 3 okuma hatasinda
  * HM'ye bir kez I2C_ERROR bildirir (FR-4.5.6). */
 #include <stdio.h>
+#include "kernel/klog.h" /* init ayricalikli calisir: UART yerine CONSOLE portu */
 #include "partitions/common.h"
 
 #define I2C_PORT i2c1
@@ -15,7 +16,7 @@ void p1_init(void)
 {
     mpu6050_status_t st = mpu6050_init(I2C_PORT, PIN_SDA, PIN_SCL);
     s_mpu_ok = (st == MPU6050_OK);
-    printf("[P1] MPU6050 %s (kod=%d)\r\n", s_mpu_ok ? "hazir" : "baslatilamadi", (int)st);
+    klog("[P1] MPU6050 %s (kod=%d)", s_mpu_ok ? "hazir" : "baslatilamadi", (int)st);
 }
 
 void p1_main(void)

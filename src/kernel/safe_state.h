@@ -16,4 +16,7 @@ typedef enum
 
 void safe_state_enter(safe_err_t code, const char *reason) __attribute__((noreturn));
 
+/* Acilista: onceki reset watchdog kaynakliysa nedenini yazar (NFR-E-03). */
+void safe_state_report_last_reset(void);
+
 #endif

@@ -1,7 +1,8 @@
 /* P4_LOGGER: SD kartin (SPI0) tek sahibi (FR-4.5.14). Her periyotta (100 ms)
- * HM_LOG'daki saglik olaylarini ERROR seviyesinde (hemen sync, FR-4.6.12) ve
+ * HM_LOG'daki saglik olaylarini ERROR seviyesinde (ayni periyotta tek sync, FR-4.6.12) ve
  * saniyede bir SD_SAMPLE'daki son ornegi INFO seviyesinde kaydeder. */
 #include <stdio.h>
+#include "kernel/klog.h" /* init ayricalikli calisir: UART yerine CONSOLE portu */
 #include "partitions/common.h"
 #include "drivers/sd_log.h"
 #include "kernel/hm.h"
@@ -15,12 +16,12 @@ void p4_init(void)
     s_sd_ok = (sd_log_init() == SD_LOG_OK);
     if (s_sd_ok)
     {
-        printf("[P4] SD log hazir, boot=%lu\r\n", (unsigned long)sd_log_boot_no());
+        klog("[P4] SD log hazir, boot=%lu", (unsigned long)sd_log_boot_no());
         sd_log_event("SYS", "BOOT", SD_LOG_LVL_INFO, "LOG", "boot=%lu", (unsigned long)sd_log_boot_no());
     }
     else
     {
-        printf("[P4] SD log baslatilamadi, SD'siz devam ediliyor\r\n");
+        klog("[P4] SD log baslatilamadi, SD'siz devam ediliyor");
     }
 }
 
@@ -50,6 +51,8 @@ void p4_main(void)
             apex_read_sampling(sample_port, &s, sizeof s, &len) == APEX_OK)
             sd_log_event("P2_PROC", "SAMPLE", SD_LOG_LVL_INFO, "LOG", "seq=%lu az=%.3f",
                          (unsigned long)s.seq, s.d.az);
+        if (s_sd_ok)
+            sd_log_sync_pending(); /* periyottaki tum HM kayitlari icin tek sync */
         apex_periodic_wait();
     }
 }

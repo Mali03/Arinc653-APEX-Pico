@@ -45,6 +45,7 @@ int main(void)
     uart_log_init();
     sleep_ms(2000);
     uart_log("Sistem baslatiliyor");
+    safe_state_report_last_reset();
     boot_check_config();
 
     ports_init();    /* port tamponlari (FR-4.4) */

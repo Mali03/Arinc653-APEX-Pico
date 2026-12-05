@@ -32,6 +32,9 @@ void sd_log_close(void);
 
 uint32_t sd_log_boot_no(void);
 
+/* Bekleyen ERROR kayitlari varsa tek f_sync yapar (P4 periyot sonunda). */
+sd_log_status_t sd_log_sync_pending(void);
+
 sd_log_status_t sd_log_event(const char *partition,
                              const char *event,
                              sd_log_level_t level,
