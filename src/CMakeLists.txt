@@ -46,8 +46,13 @@ set(APP_SOURCES
     main.c
     kernel/config.c
     kernel/safe_state.c
+    kernel/sched.c
+    kernel/hm.c
+    kernel/console.c
+    partitions/apps.c
     drivers/mpu6050.c
     drivers/uart_log.c
+    drivers/uart_drv.c
     drivers/sd_log.c
 )
 
@@ -60,13 +65,23 @@ if (APEX_CORRUPT_CFG_TEST)
     list(APPEND APEX_VALIDATOR_ARGS --corrupt-crc)
 endif()
 add_custom_command(
-    OUTPUT ${APEX_GEN_DIR}/config_gen.c ${APEX_GEN_DIR}/partitions.ld
+    OUTPUT ${APEX_GEN_DIR}/config_gen.c ${APEX_GEN_DIR}/partitions_memory.ld ${APEX_GEN_DIR}/partitions_sections.ld
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/validate_config.py ${APEX_VALIDATOR_ARGS}
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/config/system.json ${CMAKE_CURRENT_LIST_DIR}/tools/validate_config.py
     COMMENT "Yapilandirma dogrulaniyor (system.json)"
     VERBATIM)
 
 add_executable(src ${APP_SOURCES} ${APEX_GEN_DIR}/config_gen.c)
+
+# ---- Bellek yerlesimi: cekirdek RAM'i partition bolgelerinin altinda biter ----
+# (validate_config.py KERNEL_RAM_END ile ayni olmali)
+pico_set_linker_script_var(src RAM_LENGTH 0x60000)
+pico_add_linker_script_override_path(src ${CMAKE_CURRENT_LIST_DIR}/config/ld)
+pico_add_linker_script_override_path(src ${APEX_GEN_DIR})
+add_custom_target(apex_config_gen DEPENDS ${APEX_GEN_DIR}/partitions_memory.ld ${APEX_GEN_DIR}/partitions_sections.ld)
+add_dependencies(src apex_config_gen)
+pico_add_link_depend(src ${APEX_GEN_DIR}/partitions_memory.ld)
+pico_add_link_depend(src ${APEX_GEN_DIR}/partitions_sections.ld)
 
 # NFR-K-03: kendi kaynaklarimiz uyarisiz derlenmeli (SDK ve kutuphaneler haric)
 set_source_files_properties(${APP_SOURCES} PROPERTIES
@@ -90,7 +105,7 @@ target_link_libraries(src
 )
 
 # Modify the below lines to enable/disable output over UART/USB
-pico_enable_stdio_uart(src 1)
+pico_enable_stdio_uart(src 0) # stdio: drivers/uart_drv.c (bloklamayan)
 pico_enable_stdio_usb(src 0)
 
 # Add the standard library to the build

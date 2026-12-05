@@ -8,7 +8,7 @@
     { "id": 1, "name": "P1_SENSOR", "stack_bytes": 8192,  "mem_base": "0x20060000", "mem_size": "0x4000", "peripherals": ["I2C1"] },
     { "id": 2, "name": "P2_PROC",   "stack_bytes": 8192,  "mem_base": "0x20064000", "mem_size": "0x4000", "peripherals": [] },
     { "id": 3, "name": "P3_COMM",   "stack_bytes": 8192,  "mem_base": "0x20068000", "mem_size": "0x4000", "peripherals": ["UART0"] },
-    { "id": 4, "name": "P4_LOGGER", "stack_bytes": 16384, "mem_base": "0x2006C000", "mem_size": "0x8000", "peripherals": ["SPI0", "SIO"] }
+    { "id": 4, "name": "P4_LOGGER", "period_ms": 100, "stack_bytes": 16384, "mem_base": "0x2006C000", "mem_size": "0x8000", "peripherals": ["SPI0", "SIO"] }
   ],
 
   "schedule": [

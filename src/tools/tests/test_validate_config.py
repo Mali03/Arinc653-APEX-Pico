@@ -35,8 +35,8 @@ class ValidConfig(unittest.TestCase):
         n = vc.validate(BASE_CFG)
         blob = vc.build_blob(n)
         magic, ver, np_, nw, npo, nhm, _, major, minor = struct.unpack_from("<4sHBBBBHHH", blob)
-        self.assertEqual((magic, ver), (b"APX1", 1))
-        self.assertEqual(len(blob), 16 + 32 * np_ + 8 * nw + 28 * npo + 4 * nhm)
+        self.assertEqual((magic, ver), (b"APX1", 2))
+        self.assertEqual(len(blob), 16 + 36 * np_ + 8 * nw + 28 * npo + 4 * nhm)
         self.assertEqual((major, minor), (100, 10))
         self.assertEqual(vc.crc32(blob), zlib.crc32(blob) & 0xFFFFFFFF)
 
@@ -46,7 +46,8 @@ class ValidConfig(unittest.TestCase):
             cfg_path.write_text(json.dumps(BASE_CFG), encoding="utf-8")
             self.assertEqual(vc.main([str(cfg_path), "--out-dir", d]), 0)
             self.assertIn("g_apex_config_crc", (Path(d) / "config_gen.c").read_text())
-            self.assertIn("__p4_base", (Path(d) / "partitions.ld").read_text())
+            self.assertIn("APEX_P4", (Path(d) / "partitions_memory.ld").read_text())
+            self.assertIn("__p4_stack_start", (Path(d) / "partitions_sections.ld").read_text())
 
     def test_corrupt_crc_option_changes_crc(self):  # FR-4.1.12 test destegi
         with tempfile.TemporaryDirectory() as d:
@@ -101,6 +102,17 @@ class RejectedConfig(unittest.TestCase):
     def test_partition_without_window(self):
         sched = [w for w in BASE_CFG["schedule"] if w["partition"] != 4]
         self.assertRejected(cfg_with(schedule=sched), "pencere atanmamis")
+
+    def test_period_not_dividing_major(self):
+        parts = copy.deepcopy(BASE_CFG["partitions"])
+        parts[3]["period_ms"] = 30
+        self.assertRejected(cfg_with(partitions=parts), "periyodu")
+
+    def test_period_without_window(self):
+        parts = copy.deepcopy(BASE_CFG["partitions"])[:2]
+        sched = [{"partition": 1, "offset_ms": 0, "duration_ms": 2, "every_minor": True},
+                 {"partition": 2, "offset_ms": 2, "duration_ms": 2}]   # yalniz ilk minor frame'de
+        self.assertRejected(cfg_with(partitions=parts, schedule=sched), "periyodunda")
 
     def test_port_bad_destination(self):  # FR-4.4.1
         ports = copy.deepcopy(BASE_CFG["ports"])

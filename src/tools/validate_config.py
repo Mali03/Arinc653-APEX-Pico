@@ -6,14 +6,14 @@ Kullanim:
 
 Basarili olursa:
     <dizin>/config_gen.c   : yapilandirma blob'u + CRC-32 (imaja girer)
-    <dizin>/partitions.ld  : partition bellek bolgeleri (linker betigine dahil edilir)
+    <dizin>/partitions_memory.ld, partitions_sections.ld : linker betigine dahil edilir
 Hata durumunda E-03 bicimiyle (isterler Sekil 3.3) hata yazar ve 1 ile cikar.
 
 Blob bicimi (little-endian) kernel/config.c ile birebir ayni olmalidir:
     baslik   16 B : 'APX1', ver u16, n_part u8, n_win u8, n_port u8, n_hm u8, pad u16,
                     major_ms u16, minor_ms u16
-    partition 32 B: id u8, pad u8, periph_mask u16, name[16], stack_bytes u32,
-                    mem_base u32, mem_size u32
+    partition 36 B: id u8, pad u8, periph_mask u16, name[16], stack_bytes u32,
+                    mem_base u32, mem_size u32, period_ms u16, pad u16
     pencere    8 B: partition u8, pad u8, offset_ms u16, duration_ms u16, pad u16
     port      28 B: name[16], type u8, src u8, dst_mask u8, pad u8, max_msg u16,
                     depth u16, refresh_ms u16, pad u16
@@ -27,12 +27,12 @@ import sys
 import zlib
 from pathlib import Path
 
-BLOB_VERSION = 1
+BLOB_VERSION = 2
 MAX_PARTITIONS = 4            # FR-4.1.1, K-06
 MAX_NAME = 16                 # FR-4.1.2
 MPU_ALIGN = 32                # ARMv8-M MPU: 32 bayt taneciklik
-SRAM_START = 0x20000000
-SRAM_END = 0x20082000         # RP2350: 512 KB + 2x4 KB scratch
+SRAM_START = 0x20060000       # cekirdek RAM'i 0x20000000-0x2005FFFF (CMakeLists RAM_LENGTH 0x60000)
+SRAM_END = 0x20080000         # SCRATCH_X/Y (0x20080000+) cekirdek stack'leri icin ayrilmis
 MAX_MSG = 128
 MAX_DEPTH = 32
 MAX_WINDOWS = 64
@@ -106,6 +106,8 @@ def validate(cfg):
             "mem_base": _int(p.get("mem_base"), f"P{pid} mem_base"),
             "mem_size": _int(p.get("mem_size"), f"P{pid} mem_size"),
             "periph_mask": 0,
+            # ARINC 653 partition periyodu: is bu sure icinde bitmeli (varsayilan minor frame)
+            "period_ms": _int(p.get("period_ms", minor), f"P{pid} period_ms"),
         }
         if not 1 <= pid <= MAX_PARTITIONS:
             raise ConfigError(T_PART, f"partition kimligi 1..{MAX_PARTITIONS} olmali",
@@ -120,12 +122,16 @@ def validate(cfg):
             raise ConfigError(T_PART, f"bellek bolgesi MPU hizalama kuralina uymuyor ({MPU_ALIGN} bayt)",
                               f"Partition: P{pid} [0x{base:08X}, boyut 0x{size:X}]")
         if base < SRAM_START or base + size > SRAM_END:
-            raise ConfigError(T_PART, "bellek bolgesi SRAM disinda",
+            raise ConfigError(T_PART, "bellek bolgesi partition RAM alani (0x20060000-0x20080000) disinda",
                               f"Partition: P{pid} [0x{base:08X}-0x{base + size:08X}]")
         st = q["stack_bytes"]
         if st <= 0 or st % 8 or st >= size:
             raise ConfigError(T_PART, "stack boyutu 8'in kati ve bolgeden kucuk olmali",
                               f"Partition: P{pid} stack={st} B, bolge={size} B")
+        per_ms = q["period_ms"]
+        if per_ms <= 0 or per_ms % minor or major % per_ms:
+            raise ConfigError(T_PART, "partition periyodu minor frame'in kati ve major frame'in boleni olmali",
+                              f"Partition: P{pid} period={per_ms} ms, minor={minor} ms, major={major} ms")
         for per in p.get("peripherals", []):
             if per not in PERIPHERALS:
                 raise ConfigError(T_PART, "bilinmeyen cevre birimi", f"Partition: P{pid} {per!r}")
@@ -179,6 +185,12 @@ def validate(cfg):
     for pid in ids:
         if not any(w[0] == pid for w in windows):
             raise ConfigError(T_SCHED, "partition'a hic pencere atanmamis", f"Partition: P{pid}")
+    for q in parts:   # her periyotta en az bir pencere baslamali
+        per_ms = q["period_ms"]
+        for k in range(major // per_ms):
+            if not any(w[0] == q["id"] and k * per_ms <= w[1] < (k + 1) * per_ms for w in windows):
+                raise ConfigError(T_SCHED, "partition'in bir periyodunda hic penceresi yok",
+                                  f"Partition: {_name(q)} periyot [{k * per_ms}-{(k + 1) * per_ms} ms]")
 
     # ---- portlar (FR-4.4.1) ----
     ports = []
@@ -240,8 +252,8 @@ def build_blob(n):
                                 len(n["windows"]), len(n["ports"]), len(n["hm"]), 0,
                                 n["major"], n["minor"]))
     for p in n["partitions"]:
-        out += struct.pack("<BBH16sIII", p["id"], 0, p["periph_mask"], p["name"].encode("ascii"),
-                           p["stack_bytes"], p["mem_base"], p["mem_size"])
+        out += struct.pack("<BBH16sIIIHH", p["id"], 0, p["periph_mask"], p["name"].encode("ascii"),
+                           p["stack_bytes"], p["mem_base"], p["mem_size"], p["period_ms"], 0)
     for pid, off, dur in n["windows"]:
         out += struct.pack("<BBHHH", pid, 0, off, dur, 0)
     for p in n["ports"]:
@@ -271,14 +283,40 @@ def render_c(blob, crc):
     )
 
 
-def render_ld(n):
-    lines = ["/* OTOMATIK URETILDI: tools/validate_config.py - partition bellek bolgeleri */"]
+def render_ld_memory(n):
+    """Linker MEMORY bolgeleri (config/ld/memory_extra.incl tarafindan dahil edilir)."""
+    lines = ["/* OTOMATIK URETILDI: tools/validate_config.py - partition bellek bolgeleri */",
+             "MEMORY", "{"]
     for p in n["partitions"]:
-        lines.append(f"__p{p['id']}_base = 0x{p['mem_base']:08X};")
-        lines.append(f"__p{p['id']}_size = 0x{p['mem_size']:X};")
-        lines.append(f"__p{p['id']}_stack_bytes = 0x{p['stack_bytes']:X};")
+        lines.append(f"    APEX_P{p['id']}(rw) : ORIGIN = 0x{p['mem_base']:08X}, LENGTH = 0x{p['mem_size']:X}")
+    lines.append("}")
     lowest = min(p["mem_base"] for p in n["partitions"])
     lines.append(f"__apex_partitions_start = 0x{lowest:08X};")
+    return "\n".join(lines) + "\n"
+
+
+def render_ld_sections(n):
+    """Partition bolumleri: stack en altta (tasma bolge disina cikar, FR-4.3.12),
+    sonra .data (yuklenme adresi FLASH'ta, yeniden baslatmada kopyalanir, FR-4.6.5)
+    ve .bss. Kod, partition degiskenlerini PARTITION_DATA/BSS(n) ile isaretler."""
+    lines = ["/* OTOMATIK URETILDI: tools/validate_config.py - partition bolumleri */", "SECTIONS", "{"]
+    present = {p["id"]: p for p in n["partitions"]}
+    for p in n["partitions"]:
+        i = p["id"]
+        lines += [
+            f"    .p{i}_stack (NOLOAD) : ALIGN(32)",
+            f"    {{ __p{i}_stack_start = .; . += 0x{p['stack_bytes']:X}; __p{i}_stack_end = .; }} > APEX_P{i}",
+            f"    .p{i}_data : ALIGN(4)",
+            f"    {{ __p{i}_data_start = .; *(.p{i}.data*) . = ALIGN(4); __p{i}_data_end = .; }} > APEX_P{i} AT> FLASH",
+            f"    __p{i}_data_load = LOADADDR(.p{i}_data);",
+            f"    .p{i}_bss (NOLOAD) : ALIGN(4)",
+            f"    {{ __p{i}_bss_start = .; *(.p{i}.bss*) . = ALIGN(4); __p{i}_bss_end = .; }} > APEX_P{i}",
+        ]
+    lines.append("}")
+    for i in range(1, MAX_PARTITIONS + 1):   # tanimsiz partition'lar icin bos semboller
+        if i not in present:
+            for s in ("stack_start", "stack_end", "data_start", "data_end", "data_load", "bss_start", "bss_end"):
+                lines.append(f"__p{i}_{s} = 0;")
     return "\n".join(lines) + "\n"
 
 
@@ -317,7 +355,8 @@ def main(argv=None):
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config_gen.c").write_text(render_c(blob, crc), encoding="ascii")
-    (out / "partitions.ld").write_text(render_ld(n), encoding="ascii")
+    (out / "partitions_memory.ld").write_text(render_ld_memory(n), encoding="ascii")
+    (out / "partitions_sections.ld").write_text(render_ld_sections(n), encoding="ascii")
     print(f"[OK] Yapilandirma gecerli, CRC-32 imaja yazildi (0x{crc:08X}, "
           f"{len(n['partitions'])} partition, {len(n['windows'])} pencere, {len(n['ports'])} port)")
     return 0

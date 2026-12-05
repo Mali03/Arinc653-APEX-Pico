@@ -8,7 +8,7 @@ extern const uint8_t g_apex_config_blob[];
 apex_config_t g_config;
 
 #define HDR_SIZE 16u
-#define PART_SIZE 32u
+#define PART_SIZE 36u
 #define WIN_SIZE 8u
 #define PORT_SIZE 28u
 #define HM_SIZE 4u
@@ -46,7 +46,7 @@ apex_cfg_status_t config_load(void)
     if (config_crc32(b, len) != g_apex_config_crc)
         return APEX_CFG_ERR_CRC;
 
-    if (len < HDR_SIZE || memcmp(b, "APX1", 4) != 0 || rd16(b + 4) != 1)
+    if (len < HDR_SIZE || memcmp(b, "APX1", 4) != 0 || rd16(b + 4) != 2)
         return APEX_CFG_ERR_FORMAT;
 
     uint8_t np = b[6], nw = b[7], npo = b[8], nhm = b[9];
@@ -74,6 +74,7 @@ apex_cfg_status_t config_load(void)
         c->stack_bytes = rd32(p + 20);
         c->mem_base = rd32(p + 24);
         c->mem_size = rd32(p + 28);
+        c->period_ms = rd16(p + 32);
     }
     for (uint8_t i = 0; i < nw; i++, p += WIN_SIZE)
     {

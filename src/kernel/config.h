@@ -58,6 +58,7 @@ typedef struct
     uint32_t stack_bytes;
     uint32_t mem_base;
     uint32_t mem_size;
+    uint16_t period_ms; /* is bu sure icinde bitmeli; aksi halde TIME_OVERRUN */
 } apex_cfg_partition_t;
 
 typedef struct

@@ -2,15 +2,14 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include "pico/stdlib.h"
+#include "drivers/uart_drv.h"
 
 void uart_log_init(void)
 {
-    stdio_init_all();
+    uart_drv_init(); /* bloklamayan stdio surucusu (FR-4.5.8) */
 }
 
-/* NOT (FR-4.5.8): printf bloklayicidir. Partition'lara gecildiginde P3'un
- * bloklamayan uart_drv surucusu (ring buffer + "tampon dolu" sayaci) bunun
- * yerini alacak; bu fonksiyon yalnizca acilis mesajlari icin kalacak. */
+/* printf uart_drv uzerinden gider: bloklamaz, tampon doluysa karakter atilir. */
 void uart_log(const char *fmt, ...)
 {
     printf("[%8lu] ", (unsigned long)(time_us_64() / 1000));
