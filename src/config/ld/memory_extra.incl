@@ -1,0 +1,3 @@
+/* APEX: SDK memory_extra.incl yerine gecer. Partition bellek bolgeleri
+   config/system.json'dan uretilir (tools/validate_config.py). */
+INCLUDE "partitions_memory.ld"

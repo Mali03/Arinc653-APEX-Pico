@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pastel Geometri | ARINC 653 Pico 2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* === FIXED STAGE BASE (viewport-base.css) === */
+/* ===========================================
+   FIXED 16:9 STAGE: MANDATORY BASE STYLES
+   Include this ENTIRE file in every presentation.
+   Slides are authored at 1920×1080 and scaled as a whole.
+   =========================================== */
+
+/* 1. Lock the browser viewport */
+html,
+body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 2. Full-window deck viewport */
+.deck-viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 3. Fixed 16:9 design canvas.
+   JavaScript sets transform: translate(...) scale(...). */
+.deck-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    transform-origin: 0 0;
+    background: var(--slide-bg, #fff);
+}
+
+/* 4. Slides stack inside the fixed stage.
+   Content must be laid out at 1920×1080, not reflowed per device. */
+.slide {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    display: block;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: var(--slide-bg, #fff);
+}
+
+.slide.active,
+.slide.visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 1;
+}
+
+/* 5. Keep media inside authored slide bounds */
+img,
+video,
+canvas,
+svg {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+/* 6. Presentation chrome stays outside the slide design system */
+.deck-controls {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 1000;
+}
+
+/* 7. Print one fixed-size slide per page */
+@media print {
+    html,
+    body {
+        width: 1920px;
+        height: auto;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-viewport {
+        position: static;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-stage {
+        position: static;
+        width: auto;
+        height: auto;
+        transform: none !important;
+        background: none;
+    }
+
+    .slide {
+        position: relative;
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        width: 1920px;
+        height: 1080px;
+        break-after: page;
+        page-break-after: always;
+    }
+
+    .slide:last-child {
+        break-after: auto;
+        page-break-after: auto;
+    }
+
+    .deck-controls {
+        display: none !important;
+    }
+}
+
+/* 8. Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.2s !important;
+    }
+}
+
+/* === THEME: Pastel Geometri === */
+:root{ --stage-bg:#f3ece6;--slide-bg:#f7f0ea; }
+.slide *{ box-sizing:border-box; }
+.a{ position:absolute; }
+@keyframes up{ from{opacity:0; transform:translateY(40px)} to{opacity:1; transform:none} }
+@keyframes fade{ from{opacity:0} to{opacity:1} }
+@keyframes grow{ from{transform:scaleX(0)} to{transform:scaleX(1)} }
+@keyframes growy{ from{transform:scaleY(0)} to{transform:scaleY(1)} }
+@keyframes blink{ 50%{opacity:0} }
+@keyframes drift{ from{transform:translateX(0)} to{transform:translateX(-120px)} }
+@keyframes pulse{ 0%,100%{opacity:.55} 50%{opacity:1} }
+.r{ opacity:0; animation:up .9s cubic-bezier(.2,.7,.2,1) forwards; }
+.d1{animation-delay:.15s} .d2{animation-delay:.35s} .d3{animation-delay:.55s} .d4{animation-delay:.8s} .d5{animation-delay:1.05s}
+
+.slide{background:#f7f0ea;color:#2b2a4c;font-family:'Figtree',sans-serif}
+.s{animation:fl 7s ease-in-out infinite alternate}@keyframes fl{to{transform:translateY(-24px) rotate(4deg)}}
+.c1{right:200px;top:110px;width:420px;height:420px;border-radius:50%;background:#ffb3c1}
+.c2{right:90px;top:430px;width:300px;height:600px;border-radius:150px 150px 0 0;background:#9bd1c4;animation-delay:-2s}
+.c3{right:520px;top:560px;width:380px;height:380px;background:#ffd98e;transform:rotate(12deg);border-radius:40px;animation-delay:-4s}
+.c4{right:420px;top:360px;width:0;height:0;border-left:110px solid transparent;border-right:110px solid transparent;border-bottom:190px solid #b7a8f0;animation-delay:-1s}
+.h1{left:130px;top:230px;font:400 200px/1 'DM Serif Display'}
+.h2{left:136px;top:480px;font:600 68px/1.15 'Figtree';width:900px}
+.sub{left:136px;top:760px;font-size:32px;width:760px;line-height:1.45;color:#5d5c86}
+.au{left:136px;top:920px;font:600 30px 'Figtree';background:#2b2a4c;color:#f7f0ea;padding:14px 30px;border-radius:40px}
+</style></head>
+<body>
+<div class="deck-viewport"><div class="deck-stage" id="stage">
+<section class="slide active">
+<div class="a s c1"></div><div class="a s c2"></div><div class="a s c3"></div><div class="a s c4"></div>
+<div class="a h1 r d2">ARINC 653</div><div class="a h2 r d3">Bölütlenmiş Gerçek Zamanlı Sistem</div><div class="a sub r d4">FreeRTOS üzerinde APEX katmanı · Raspberry Pi Pico 2 (RP2350)</div><div class="a au r d5">Mehmet Ali Günalay</div>
+</section>
+</div></div>
+<script>
+/* === STAGE SCALER: fit 1920x1080 to the window, letterbox if needed === */
+(function(){
+  var s=document.getElementById('stage');
+  function fit(){ var k=Math.min(innerWidth/1920,innerHeight/1080);
+    s.style.transform='translate('+((innerWidth-1920*k)/2)+'px,'+((innerHeight-1080*k)/2)+'px) scale('+k+')'; }
+  addEventListener('resize',fit); fit();
+})();
+</script></body></html>
