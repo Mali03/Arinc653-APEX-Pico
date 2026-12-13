@@ -1,2 +1,0 @@
-regex:(?im)^Co-Authored-By: Claude.*\n?==>
-regex:(?im)^Claude-Session:.*\n?==>
