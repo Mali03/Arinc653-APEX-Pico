@@ -12,7 +12,7 @@
 #define APEX_MAX_WINDOWS 64
 #define APEX_MAX_PORTS 16
 #define APEX_NAME_LEN 16
-#define APEX_HM_EVENT_COUNT 6
+#define APEX_HM_EVENT_COUNT 7
 
 /* Cevre birimi bitleri (validate_config.py PERIPHERALS ile ayni) */
 enum
@@ -41,6 +41,7 @@ typedef enum
     HM_EV_I2C_ERROR,
     HM_EV_SD_MISSING,
     HM_EV_SENSOR_MISSING,
+    HM_EV_SD_ERROR,
 } hm_event_t;
 
 typedef enum

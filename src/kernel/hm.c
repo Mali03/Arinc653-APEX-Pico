@@ -11,6 +11,7 @@ static volatile uint64_t s_pending_t[APEX_MAX_PARTITIONS + 1];
 
 static const char *const k_event_names[APEX_HM_EVENT_COUNT] = {
     "TIME_OVERRUN", "MEM_VIOLATION", "PORT_UNAUTH", "I2C_ERROR", "SD_MISSING", "SENSOR_MISSING",
+    "SD_ERROR",
 };
 static const char *const k_action_names[] = {"LOG", "RESTART", "STOP"};
 

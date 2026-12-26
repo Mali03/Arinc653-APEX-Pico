@@ -132,6 +132,7 @@ copies the data, identifies the caller itself, and checks both its permission an
 | `I2C_ERROR` | Three sensor reads in a row fail | `LOG` |
 | `SENSOR_MISSING` | The MPU6050 could not be initialised | `LOG` |
 | `SD_MISSING` | The SD card could not be initialised | `LOG` |
+| `SD_ERROR` | Writing to the SD card failed while running; logging stops until the board is reset | `LOG` |
 
 - **`RESTART`** rebuilds the partition at the start of its own next window, so the others keep their
   schedule. Its memory is reset and its initialisation runs again.
@@ -263,7 +264,7 @@ A normal boot looks like this:
 
 ```
 [    2000] Sistem baslatiliyor
-[    2000] Yapilandirma dogrulandi: 4 partition, major frame 100 ms, minor frame 10 ms, CRC=0xEEC781A4
+[    2000] Yapilandirma dogrulandi: 4 partition, major frame 100 ms, minor frame 10 ms, CRC=0xFBC4AE8C
 [    2012] FreeRTOS baslatiliyor
 [    2112] [P1] MPU6050 hazir (kod=0)
 [    2240] [P4] SD log hazir, boot=43
@@ -387,6 +388,8 @@ program counter. The order of these lines can vary slightly.
 | Time overrun (type 5) | Milliseconds since the schedule started |
 | Unauthorised port (type 6) | Port number |
 
+For `SD_ERROR`, `detay` is `5` for a failed write and `6` for a failed flush.
+
 Afterwards, `health` should show one more violation and restart (types 1–4), and `timing` should show no
 late windows. A type 5 fault raises `asim` only for its target.
 
@@ -463,9 +466,8 @@ the board after 200 ms. The next boot reports:
 Onceki reset: watchdog zaman asimi (zamanlayici kilitlendi)
 ```
 
-> [!CAUTION]
-> The reset can leave the SD card unavailable until you disconnect the power (see
-> [Known limitations](#known-limitations)). Remove the card before this test, or copy its logs first.
+If the reset interrupts a sensor read, the MPU6050 can hold the I2C bus. The driver frees the bus the next
+time it starts, so the sensor recovers without a power cycle.
 
 The watchdog pauses while a debugger halts the board, so stepping through code does not cause resets.
 
@@ -504,7 +506,7 @@ An occasional [P4 overrun](#known-limitations) makes this check fail. If only P4
 
 ### Unit tests
 
-The configuration validator and the analysis scripts have 38 unit tests that need no hardware:
+The configuration validator and the analysis scripts have 40 unit tests that need no hardware:
 
 ```sh
 cd src
@@ -661,10 +663,11 @@ that partition's own window.
   restart. P1–P3 then drop to unprivileged mode.
 - **P4 occasionally overruns.** SD card write delays made it miss its 100 ms period 11 times in a
   49-minute run. The event is only logged, and the other partitions keep their windows.
-- **The SD card may stay unavailable after a watchdog reset.** The reset does not cut power to the card. In
-  one test the card then failed to mount on every boot, even after normal resets, until the power was
-  disconnected. The rest of the system keeps running and reports `SD_MISSING`, but nothing is logged. To
-  recover, unplug all USB cables for about 10 seconds. Do not format the card.
+- **Use a good SD card.** One unbranded card stopped mounting after a reset on two occasions: it returned an
+  empty first sector until its power was disconnected, and once it also lost its most recent logs. The cause
+  appears to be the card itself, but this has not been confirmed with a second card. The rest of the system
+  keeps running and reports `SD_MISSING`, but nothing is logged. To recover, unplug all USB cables for about
+  10 seconds.
 - **One core.** Only core 0 of the RP2350 is used.
 - **No simulator.** The firmware runs only on real hardware.
 

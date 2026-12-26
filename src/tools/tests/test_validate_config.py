@@ -5,6 +5,7 @@ Calistirma (src/ dizininden):  python -m unittest discover -s tools/tests -v
 
 import copy
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -134,6 +135,19 @@ class RejectedConfig(unittest.TestCase):
         hm = copy.deepcopy(BASE_CFG["hm_table"])
         hm[0]["action"] = "REBOOT"
         self.assertRejected(cfg_with(hm_table=hm), "eylem")
+
+    def test_hm_events_match_firmware(self):  # FR-4.6.2: olay numaralari C tarafiyla ayni olmali
+        src = TOOLS.parent
+        names = re.search(r"k_event_names\[.*?\{(.*?)\};", (src / "kernel/hm.c").read_text(encoding="utf-8"), re.S)
+        firmware = re.findall(r'"(\w+)"', names.group(1))
+        self.assertEqual(firmware, sorted(vc.HM_EVENTS, key=vc.HM_EVENTS.get))
+        for path, prefix in (("kernel/config.h", "HM_EV_"), ("apex/apex.h", "APEX_EV_")):
+            enum = re.findall(rf"^\s*{prefix}(\w+)", (src / path).read_text(encoding="utf-8"), re.M)
+            self.assertEqual(enum, firmware, path)
+
+    def test_sd_error_event(self):  # calisirken olusan SD yazma hatasi
+        n = vc.validate(cfg_with(hm_table=[{"event": "SD_ERROR", "action": "RESTART"}]))
+        self.assertIn((vc.HM_EVENTS["SD_ERROR"], vc.HM_ACTIONS["RESTART"]), n["hm"])
 
     def test_error_output_format(self):  # FR-4.1.9: ihlal eden partition ve kural yazilir
         with tempfile.TemporaryDirectory() as d:

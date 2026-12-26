@@ -34,6 +34,7 @@ enum
     APEX_EV_I2C_ERROR,
     APEX_EV_SD_MISSING,
     APEX_EV_SENSOR_MISSING,
+    APEX_EV_SD_ERROR,
 };
 
 /* Partition: bu periyodun isi bitti, sonraki periyot basina kadar bekle. */

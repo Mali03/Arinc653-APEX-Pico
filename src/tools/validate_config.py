@@ -46,6 +46,7 @@ PORT_TYPES = {"sampling": 0, "queuing": 1}
 HM_EVENTS = {
     "TIME_OVERRUN": 0, "MEM_VIOLATION": 1, "PORT_UNAUTH": 2,
     "I2C_ERROR": 3, "SD_MISSING": 4, "SENSOR_MISSING": 5,
+    "SD_ERROR": 6,
 }
 HM_ACTIONS = {"LOG": 0, "RESTART": 1, "STOP": 2}
 

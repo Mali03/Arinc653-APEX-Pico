@@ -26,8 +26,38 @@ static bool reg_read(uint8_t reg, uint8_t *dst, size_t len)
     return r == (int)len;
 }
 
+/* Reset okuma ortasinda gelirse MPU6050 yarim kalan bayti surdurur ve SDA'yi
+ * 0'da tutar; guc kesilmedikce hat kilitli kalir. SCL'ye en fazla 9 darbe
+ * verilerek bayt bitirilir, ardindan STOP uretilir. Hatlar yalniz 0'a cekilir
+ * ya da birakilir (acik kollektor). */
+static void bus_recover(uint sda, uint scl)
+{
+    gpio_init(sda); /* giris, cikis degeri 0 */
+    gpio_init(scl);
+    gpio_pull_up(sda);
+    gpio_pull_up(scl);
+    busy_wait_us(10);
+    if (gpio_get(sda))
+        return;
+    for (int i = 0; i < 9 && !gpio_get(sda); i++)
+    {
+        gpio_set_dir(scl, GPIO_OUT);
+        busy_wait_us(5);
+        gpio_set_dir(scl, GPIO_IN);
+        busy_wait_us(5);
+    }
+    gpio_set_dir(scl, GPIO_OUT); /* STOP: SCL 1 iken SDA 0 -> 1 */
+    gpio_set_dir(sda, GPIO_OUT);
+    busy_wait_us(5);
+    gpio_set_dir(scl, GPIO_IN);
+    busy_wait_us(5);
+    gpio_set_dir(sda, GPIO_IN);
+    busy_wait_us(5);
+}
+
 mpu6050_status_t mpu6050_init(i2c_inst_t *i2c, uint sda, uint scl)
 {
+    bus_recover(sda, scl);
     i2c_init(i2c, 400 * 1000); /* 400 kHz fast mode */
     s_inst = *i2c;
     s_i2c = &s_inst;

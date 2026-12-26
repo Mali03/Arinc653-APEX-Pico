@@ -32,6 +32,7 @@
     { "event": "PORT_UNAUTH",   "action": "LOG" },
     { "event": "I2C_ERROR",     "action": "LOG" },
     { "event": "SD_MISSING",    "action": "LOG" },
-    { "event": "SENSOR_MISSING","action": "LOG" }
+    { "event": "SENSOR_MISSING","action": "LOG" },
+    { "event": "SD_ERROR",      "action": "LOG" }
   ]
 }
