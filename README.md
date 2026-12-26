@@ -157,7 +157,7 @@ copies the data, identifies the caller itself, and checks both its permission an
 The diagram was drawn in Enterprise Architect; the editable model is [`docs/Partition_States.eap`](docs/Partition_States.eap).
 
 Identifiers such as FR-4.6.7, NFR-E-03 and K-04, in the code and below, refer to the project's
-[requirements document](docs/24181616700_mehmetAliGunalay_isterler.pdf) (in Turkish).
+requirements document, which is not included in this repository.
 
 ## Hardware
 
@@ -628,7 +628,7 @@ unauthorised, stale data, invalid parameter, or unknown port.
 ## Project structure
 
 ```
-docs/            reports (Turkish), wiring diagram, pinout
+docs/            project notes (Turkish), wiring diagram, pinout
 src/
   main.c         boot sequence
   apex/          partition API and fault injection code
