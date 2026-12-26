@@ -7,6 +7,10 @@ detects faults and restarts the partition that caused them.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+![The system on a breadboard: target Pico 2, MPU6050 sensor, SD card module and a second Pico 2 as debug probe](docs/Hardware.jpeg)
+
+*From left to right: the target Pico 2, the MPU6050, the SD card module, and a second Pico 2 used as the debug probe.*
+
 > [!WARNING]
 > This is a university course project written to demonstrate ARINC 653 principles. It is **not
 > airworthy**, has not been through DO-178C or any other certification process, and must not be used
