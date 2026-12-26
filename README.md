@@ -1,114 +1,192 @@
-# Raspberry Pi Pico 2 üzerinde ARINC 653 prensipleriyle bölütlenmiş gerçek zamanlı sistem
+# ARINC 653 APEX on Raspberry Pi Pico 2
 
-FreeRTOS üzerine kurulmuş küçük bir APEX katmanı ile dört uygulama bölümünü (partition) **zamanda** ve
-**bellekte** birbirinden ayıran, hataları bir Health Monitor (HM) ile yakalayıp kurtaran gömülü bir sistem.
-Hedef kart Raspberry Pi Pico 2'dir (RP2350, Cortex-M33). Sensör olarak MPU6050, kayıt için SD kart kullanılır.
+A small partitioned real-time system for the Raspberry Pi Pico 2 (RP2350, Cortex-M33), built on
+FreeRTOS and modelled on ARINC 653. Four application partitions are isolated from each other in
+**time** and **memory**, talk only through APEX ports, and are watched by a Health Monitor that
+detects faults and restarts the partition that caused them.
 
-> **Uyarı:** Bu proje bir ders projesidir. ARINC 653 prensiplerini öğretmek için yazılmıştır;
-> **uçuşa elverişli değildir** ve DO-178C gibi hiçbir sertifikasyon sürecinden geçmemiştir.
-> Güvenlik açısından kritik bir sistemde kullanılmamalıdır.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
----
+> [!WARNING]
+> This is a university course project written to demonstrate ARINC 653 principles. It is **not
+> airworthy**, has not been through DO-178C or any other certification process, and must not be used
+> in a safety-critical system.
 
-## İçindekiler
+## Features
 
-1. [Sistem özeti](#1-sistem-özeti)
-2. [Donanım ve bağlantılar](#2-donanım-ve-bağlantılar)
-3. [Derleme](#3-derleme)
-4. [Karta yükleme](#4-karta-yükleme)
-5. [Seri konsol ve komutlar](#5-seri-konsol-ve-komutlar)
-6. [Hata enjeksiyonu](#6-hata-enjeksiyonu)
-7. [Diğer testler (watchdog, CRC, yapılandırma)](#7-diğer-testler)
-8. [Analiz araçları](#8-analiz-araçları)
-9. [SD kayıt biçimi](#9-sd-kayıt-biçimi)
-10. [Yapılandırma (system.json)](#10-yapılandırma-systemjson)
-11. [Dizin yapısı](#11-dizin-yapısı)
-12. [Ölçülen sonuçlar](#12-ölçülen-sonuçlar)
-13. [Bilinen sınırlar](#13-bilinen-sınırlar)
+- **Time partitioning:** a static schedule (100 ms major frame, 10 ms minor frame) driven by a hardware timer alarm
+- **Memory partitioning:** separate RAM regions enforced by the Cortex-M33 MPU, with three partitions running unprivileged
+- **APEX ports:** sampling and queuing ports, with every access checked by the kernel through SVC calls
+- **Health Monitor:** a configurable event-to-action table, partition restart, and a watchdog
+- **Fault injection:** six kinds of real fault triggered from the serial console, plus an automated 120-fault campaign
+- **Validated configuration:** one JSON file, checked at build time and protected by a CRC-32 at boot
 
----
+## Contents
 
-## 1. Sistem özeti
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Hardware](#hardware)
+- [Building](#building)
+- [Flashing](#flashing)
+- [Serial console](#serial-console)
+- [Fault injection](#fault-injection)
+- [Other tests](#other-tests)
+- [Host tools](#host-tools)
+- [SD card log format](#sd-card-log-format)
+- [Configuration](#configuration)
+- [Partition API](#partition-api)
+- [Project structure](#project-structure)
+- [Measured results](#measured-results)
+- [Known limitations](#known-limitations)
+- [License](#license)
 
-| Partition | Görev | Mod | Çevre birimi |
+## Quick start
+
+1. Wire the board as shown in [Hardware](#hardware).
+2. **Check your MPU6050.** The driver accepts only modules whose `WHO_AM_I` register reads `0x70`, as
+   many clones do. For a genuine MPU6050, set `MPU6050_WHO_AM_I_VALUE` to `0x68` in
+   [`src/drivers/mpu6050.h`](src/drivers/mpu6050.h).
+3. Install [VS Code](https://code.visualstudio.com/) with the **Raspberry Pi Pico** extension, then clone the repository:
+
+   ```sh
+   git clone https://github.com/Mali03/Arinc653-APEX-Pico.git
+   ```
+
+4. Open the `src` folder in VS Code and click **Compile**.
+5. Hold **BOOTSEL** while plugging in the Pico 2, then copy `src/build/src.uf2` to the USB drive that appears.
+6. Open the serial port at **115200 baud, 8N1**. After about two seconds you should see the boot
+   messages, followed by 100 lines of sensor data per second.
+
+Then type `health` and press Enter, or break something on purpose with `inj 1 P2`.
+
+> [!NOTE]
+> The firmware and the host tools print their messages in Turkish. Sample output below is left
+> untranslated and some lines are omitted. There is a [glossary](#glossary-of-console-output) of the terms you need.
+
+## How it works
+
+| Partition | Job | Mode | Peripherals |
 |---|---|---|---|
-| **P1_SENSOR** | MPU6050'yi 100 Hz okur, `SENSOR_SAMPLE` portuna yazar | yetkisiz | I2C1 |
-| **P2_PROC** | Hareketli ortalama uygular, `PROC_DATA` ile P3'e, `SD_SAMPLE` ile P4'e gönderir | yetkisiz | yok |
-| **P3_COMM** | Her örneği CSV satırı olarak UART'a yazar; çekirdek mesajlarını (`CONSOLE`) da basar | yetkisiz | UART0 |
-| **P4_LOGGER** | HM olaylarını ve saniyede bir örneği SD karta yazar | ayrıcalıklı (K-04) | SPI0, SIO |
+| **P1_SENSOR** | Reads the MPU6050 at 100 Hz | unprivileged | I2C1 |
+| **P2_PROC** | Applies a 4-sample moving average | unprivileged | none |
+| **P3_COMM** | Writes samples as CSV, and kernel messages, to the UART | unprivileged | UART0 |
+| **P4_LOGGER** | Writes Health Monitor events and one sample per second to the SD card | privileged ([why](#known-limitations)) | SPI0, SIO |
 
-**Zaman bölütleme:** minor frame 10 ms, major frame 100 ms. Her minor frame içinde pencereler:
+```mermaid
+flowchart LR
+    MPU[MPU6050] -->|I2C1| P1[P1_SENSOR]
+    P1 -->|SENSOR_SAMPLE| P2[P2_PROC]
+    P2 -->|PROC_DATA| P3[P3_COMM]
+    P2 -->|SD_SAMPLE| P4[P4_LOGGER]
+    K[Kernel + Health Monitor] -->|CONSOLE| P3
+    K -->|HM_LOG| P4
+    P3 -->|UART0| PC[Serial terminal]
+    P4 -->|SPI0| SD[SD card]
+```
+
+### Time partitioning
+
+Every 10 ms minor frame has the same four windows:
 
 ```
  0 ms      2 ms      4 ms      6 ms                 10 ms
- |---P1----|---P2----|---P3----|--------P4----------|
+  |---P1----|---P2----|---P3----|--------P4----------|
 ```
 
-Pencere sınırlarını donanım zamanlayıcısının (TIMER1) alarm kesmesi belirler. Penceresini aşan
-partition `TIME_OVERRUN` olarak HM'ye bildirilir.
+A TIMER1 alarm marks each window boundary. When a window ends, its partition is suspended even if it is
+still working. Each partition also has a **period** in which it must finish its job: 10 ms for P1–P3 and
+100 ms for P4. A job that misses the end of its period is reported as `TIME_OVERRUN`. P1–P3 have one
+window per period, while P4 can spread its work over ten.
 
-**Bellek bölütleme:** her partition'ın kendi RAM bölgesi vardır. P1–P3 yetkisiz modda çalışır ve MPU
-(PMSAv8) yalnızca kendi bölgelerine ve kendi çevre birimlerine erişime izin verir. Başka bir bölgeye
-erişim MemManage hatası üretir ve HM'ye `MEM_VIOLATION` olarak bildirilir. Stack'in altında 128 baytlık
-bir koruma bandı ve PSPLIM sınırı vardır; stack taşması da `MEM_VIOLATION` olarak yakalanır.
+### Memory partitioning
 
-**Partition'lar arası iletişim** yalnızca APEX portlarıyla olur (sampling ve queuing). Port tamponları
-çekirdek belleğindedir, kopyalamayı SVC işleyicisi yapar ve yetkiyi çağıranın kimliğiyle denetler.
+Each partition has its own RAM region. For P1–P3 the MPU (PMSAv8) allows only:
 
-**Health Monitor:** olay → eylem tablosu `system.json`'dan gelir:
+- read and write access to their own region and the peripherals assigned to them
+- read access to flash, to the SDK code that runs from RAM, and to a 32-byte window of TIMER0 for reading the time
 
-| Olay | Eylem |
-|---|---|
-| `MEM_VIOLATION` | `RESTART`: partition kendi bir sonraki penceresinin başında sıfırdan kurulur |
-| `TIME_OVERRUN` | `LOG` |
-| `PORT_UNAUTH` | `LOG` |
-| `I2C_ERROR`, `SD_MISSING`, `SENSOR_MISSING` | `LOG` |
+Any other access raises a hardware fault, reported as `MEM_VIOLATION`. A stack limit (PSPLIM) with a
+128-byte guard band below it catches stack overflows, which are reported the same way.
 
-- 10 major frame içinde **3.** yeniden başlatma isteği gelen partition **DEVRE DIŞI** bırakılır (FR-4.6.7).
-- Watchdog 200 ms'ye kurulur ve her major frame'de beslenir. Çekirdek kilitlenirse kart yeniden başlar.
-- Kurtarılamaz bir hatada sistem **güvenli duruma** geçer: tüm partition'lar durur, UART'a
-  `[FATAL] Guvenli durum: kod=N (...)` satırı yazılır.
+### Communication
 
----
+Partitions exchange data only through APEX ports. Port buffers live in kernel memory. The SVC handler
+copies the data, identifies the caller itself, and checks both its permission and its buffer addresses.
 
-## 2. Donanım ve bağlantılar
+### Health Monitor
 
-- Raspberry Pi Pico 2 (RP2350)
-- MPU6050 modülü (GY-521)
-- SPI SD kart modülü ve FAT32 biçimli bir microSD kart
-- UART için USB-seri dönüştürücü (veya Raspberry Pi Debug Probe / Picoprobe'un UART ucu)
-- Yükleme ve hata ayıklama için SWD probu (Debug Probe / Picoprobe). İsteğe bağlı; BOOTSEL ile de yüklenebilir.
-
-| Modül | Sinyal | Pico 2 GPIO |
+| Event | Raised when | Action |
 |---|---|---|
-| UART0 (konsol) | TX → dönüştürücünün RX'i | GP0 |
-| | RX ← dönüştürücünün TX'i | GP1 |
+| `MEM_VIOLATION` | A partition makes a forbidden access or overflows its stack | `RESTART` |
+| `TIME_OVERRUN` | A job misses the end of its period | `LOG` |
+| `PORT_UNAUTH` | A partition uses a port it has no right to | `LOG` |
+| `I2C_ERROR` | Three sensor reads in a row fail | `LOG` |
+| `SENSOR_MISSING` | The MPU6050 could not be initialised | `LOG` |
+| `SD_MISSING` | The SD card could not be initialised | `LOG` |
+
+- **`RESTART`** rebuilds the partition at the start of its own next window, so the others keep their
+  schedule. Its memory is reset and its initialisation runs again.
+- **Repeated faults:** the third restart request within 10 major frames (1 second) **disables** the partition until the board is reset.
+- **Watchdog:** set to 200 ms and fed once per major frame. If the kernel locks up, the board resets.
+- **Safe state:** on an unrecoverable error everything stops and the UART repeats
+  `[FATAL] Guvenli durum: kod=N (...)`. See the [error codes](#corrupted-configuration-test).
+
+Identifiers such as FR-4.6.7, NFR-E-03 and K-04, in the code and below, refer to the project's
+[requirements document](docs/24181616700_mehmetAliGunalay_isterler.pdf) (in Turkish).
+
+## Hardware
+
+- Raspberry Pi Pico 2
+- MPU6050 module (GY-521)
+- SPI SD card module and a FAT32-formatted microSD card
+- USB-to-serial adapter, **or** a debug probe with a UART. A second Pico running the
+  [debugprobe](https://github.com/raspberrypi/debugprobe) firmware gives you both SWD and UART.
+
+![Breadboard wiring of the Pico 2, MPU6050, SD card module and a second Pico used as debug probe](docs/Sema.png)
+
+*"Kaynak" is the target Pico 2 that runs this firmware.*
+
+| Module | Signal | Pico 2 |
+|---|---|---|
+| UART0 | TX → adapter RX | GP0 |
+| | RX ← adapter TX | GP1 |
 | MPU6050 (I2C1, 400 kHz) | SDA | GP26 |
 | | SCL | GP27 |
-| SD kart (SPI0) | MISO | GP16 |
+| | VCC | 3V3 (pin 36) |
+| SD card (SPI0, 1 MHz) | MISO | GP16 |
 | | CS | GP17 |
 | | SCK | GP18 |
 | | MOSI | GP19 |
+| | VCC | 5 V in the diagram (the probe's VBUS); see the note below |
 
-Tüm modüller 3V3 ve GND'ye bağlanır. UART ayarı: **115200 baud, 8N1**. Pin şeması için
-`docs/Pico2 Pinout.png`, prob bağlantısı için `docs/Picoprobe Connection.png` dosyalarına bakın.
+Connect the grounds of all modules together.
 
----
+> [!IMPORTANT]
+> The SD module in the diagram has its own voltage regulator and is powered from **5 V**. If your module
+> has no regulator, power it from **3V3** instead: 5 V would damage the card.
 
-## 3. Derleme
+If you use a second Pico as the probe:
 
-Gerekenler: Pico SDK **2.3.1**, ARM GCC **15_2_Rel1**, CMake, Ninja ve Python 3. En kolay yol VS Code'un
-**Raspberry Pi Pico** eklentisidir; bunların hepsini `~/.pico-sdk` altına kendisi kurar.
+| Probe | Target Pico 2 |
+|---|---|
+| GP2 | SWCLK |
+| GP3 | SWDIO |
+| GP4 (UART TX) | GP1 |
+| GP5 (UART RX) | GP0 |
+| VSYS, GND | VSYS, GND |
 
-İlk klonlamadan sonra alt modülleri indirin (FreeRTOS çekirdeği alt modüldür):
+See also the [Pico 2 pinout](docs/Pico2%20Pinout.png) and the [probe connection](docs/Picoprobe%20Connection.png).
 
-```sh
-git submodule update --init --recursive
-```
+If the sensor or the SD card is missing, the system still boots and reports the event. Without the
+sensor there are no CSV lines.
 
-### Test derlemesi (varsayılan, hata enjeksiyonu açık)
+## Building
 
-VS Code'da `src` klasörünü açıp eklentinin **Compile** düğmesine basmak yeterlidir. Komut satırından:
+You need Pico SDK **2.3.1**, Arm GNU Toolchain **15.2.Rel1**, CMake, Ninja and Python 3. The Raspberry Pi
+Pico extension installs the SDK and toolchain under `~/.pico-sdk`, where the build finds them
+automatically. FreeRTOS and the SD card library are included in the repository, so there are no submodules to fetch.
+
+In VS Code, open `src` and click **Compile**. On the command line, with `cmake` and `ninja` on your `PATH`:
 
 ```sh
 cd src
@@ -116,9 +194,18 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-Çıktı: `src/build/src.elf` ve `src/build/src.uf2`.
+This produces `src/build/src.elf` and `src/build/src.uf2`. If you don't use the extension, set
+`PICO_SDK_PATH` to your SDK and put the Arm toolchain on your `PATH`.
 
-### Üretim derlemesi (hata enjeksiyonu kapalı)
+### Build options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `APEX_TEST_BUILD` | `ON` | Includes the fault injection (`inj`) and watchdog test (`hang`) commands |
+| `APEX_CSV_HZ` | `100` | CSV lines per second on the UART; must divide 100. Sampling stays at 100 Hz |
+| `APEX_CORRUPT_CFG_TEST` | `OFF` | Writes a wrong CRC into the image to test the safe state |
+
+The default is a test build. For a **production build** without fault injection:
 
 ```sh
 cd src
@@ -126,31 +213,17 @@ cmake -S . -B build-prod -G Ninja -DAPEX_TEST_BUILD=OFF
 cmake --build build-prod
 ```
 
-Bu derlemede `inj` ve `hang` komutları yoktur; `inj` yazılırsa
-`gecersiz komut: enjeksiyon yalniz test derlemesinde (APEX_TEST_BUILD)` yanıtı gelir.
+The project's own sources are compiled with `-Wall -Wextra -Werror`, so any warning stops the build. So
+does an invalid [`system.json`](#configuration).
 
-### CMake seçenekleri
+## Flashing
 
-| Seçenek | Varsayılan | Anlamı |
-|---|---|---|
-| `APEX_TEST_BUILD` | `ON` | Hata enjeksiyonu (`inj`) ve watchdog testi (`hang`) komutlarını derler |
-| `APEX_CORRUPT_CFG_TEST` | `OFF` | İmaja bilerek yanlış CRC yazar; açılışta güvenli duruma geçişi test etmek için |
+**BOOTSEL (no probe needed):** hold the BOOTSEL button while connecting USB, then copy
+`src/build/src.uf2` to the `RP2350` drive. The board restarts by itself.
 
-Derleme sırasında `tools/validate_config.py`, `config/system.json` dosyasını doğrular. Hata varsa
-derleme durur (bkz. [Bölüm 10](#10-yapılandırma-systemjson)). Kendi kaynak dosyalarımız
-`-Wall -Wextra -Werror` ile derlenir; tek bir uyarı bile derlemeyi durdurur.
+**VS Code:** click **Run** (USB, BOOTSEL mode) or **Flash** (SWD probe).
 
----
-
-## 4. Karta yükleme
-
-**BOOTSEL ile (prob gerekmez):** Pico'nun BOOTSEL düğmesine basılı tutarak USB'ye takın. Bilgisayarda
-`RP2350` adlı bir sürücü belirir; `src/build/src.uf2` dosyasını oraya kopyalayın. Kart kendiliğinden
-yeniden başlar.
-
-**VS Code eklentisi ile:** **Run** (picotool, BOOTSEL modunda) ya da **Flash** (SWD probu ile) düğmesi.
-
-**OpenOCD ile (SWD probu):**
+**OpenOCD (SWD probe),** from the repository root, in Git Bash on Windows:
 
 ```sh
 OCD=~/.pico-sdk/openocd/0.12.0+dev
@@ -160,18 +233,15 @@ OCD=~/.pico-sdk/openocd/0.12.0+dev
   -c "program src/build/src.elf verify reset exit"
 ```
 
-`mww 0x400d8000 0` komutu yüklemeden önce watchdog'u kapatır. Bunu yapmazsanız, çalışan sistemin
-watchdog'u yükleme sırasında kartı resetleyebilir ve sonraki açılışta yanlışlıkla
-"Onceki reset: watchdog" mesajı görülebilir.
+`mww 0x400d8000 0` turns the watchdog off first. Otherwise it can reset the board while it is being
+programmed, and the next boot may wrongly report a watchdog reset.
 
----
+## Serial console
 
-## 5. Seri konsol ve komutlar
+Use any serial terminal (PuTTY, Tera Term, the VS Code Serial Monitor) at **115200 baud, 8N1**. End each
+command with Enter.
 
-Herhangi bir seri terminal kullanılabilir (PuTTY, Tera Term, VS Code Serial Monitor, `python -m serial.tools.miniterm`).
-Port: dönüştürücünün COM portu (ör. `COM4`), **115200 8N1**. Komutlar **Enter** (CR veya LF) ile gönderilir.
-
-### Normal açılış çıktısı
+A normal boot looks like this:
 
 ```
 [    2000] Sistem baslatiliyor
@@ -182,30 +252,24 @@ Port: dönüştürücünün COM portu (ör. `COM4`), **115200 8N1**. Komutlar **
 [    2240] Zaman tablosu basliyor: 40 olay / 100 ms major frame
 [    2249] -0.002,0.005,1.052,-1.2,2.4,-0.4
 [    2259] -0.002,0.003,1.049,-1.3,2.3,-0.2
-...
 ```
 
-Köşeli parantez içindeki sayı açılıştan beri geçen milisaniyedir. CSV satırları P3'ten gelir ve 10 ms'de
-bir basılır: `ax,ay,az` (g) ve `gx,gy,gz` (°/s), hareketli ortalamadan geçmiş değerler. Arada 10 saniyede
-bir şu durum satırı görülür:
+The number in brackets is milliseconds since boot. Each CSV line holds the averaged acceleration
+`ax,ay,az` in g and angular rate `gx,gy,gz` in °/s. Every 10 seconds a timestamped
+`durum:` line reports the major frame count, the number of Health Monitor events, and any dropped output.
 
-```
-durum: major=98, hm_olay=0, uart_atilan=0, klog_atilan=0
-```
+### Commands
 
-### Komutlar
-
-| Komut | Derleme | Ne yapar |
+| Command | Build | What it does |
 |---|---|---|
-| `timing` | hepsi | Zaman bölütleme raporu: pencere sayısı, başlangıç sapması (jitter), süre aşımları, geçiş süresi |
-| `health` | hepsi | HM raporu: olay sayıları, SD'ye yazılan HM kaydı, her partition'ın durumu, ihlal ve yeniden başlatma sayısı |
-| `ports` | hepsi | APEX port raporu |
-| `inj <1-6> <P1-P4>` | yalnız test | Hata enjeksiyonu (bkz. [Bölüm 6](#6-hata-enjeksiyonu)) |
-| `hang` | yalnız test | Çekirdeği kilitler; watchdog testi (bkz. [Bölüm 7](#7-diğer-testler)) |
+| `timing` | all | Reports windows, start jitter, overruns and switch time |
+| `health` | all | Reports events, SD records, and each partition's state, violations and restarts |
+| `ports` | all | Reports each port's fill level, operations, full-queue errors and unauthorised accesses |
+| `inj <1-6> <P1-P4>` | test | [Injects a fault](#fault-injection) |
+| `hang` | test | Locks up the kernel to [test the watchdog](#watchdog-test) |
 
-Bilinmeyen bir komutta geçerli komutların listesiyle birlikte `gecersiz komut: '...'` yanıtı gelir.
-
-**`timing` örneği** (1041 major frame, yaklaşık 104 s çalıştıktan sonra):
+<details>
+<summary><b>Example: <code>timing</code></b> (after about 104 seconds)</summary>
 
 ```
 ---- timing: major=1041, minor 10 ms / major 100 ms ----
@@ -217,10 +281,12 @@ P4   100 ms      10413       21      36      0     0
 gecis_max=79 us, kesme_gecikme_max=12 us, kacirilan_alarm=0, sapma>100us toplam=0
 ```
 
-- `ort_us` / `max_us`: pencerenin planlanan başlangıcından sapma (jitter). Hedef ≤ 100 µs.
-- `asim`: penceresini aşan periyot sayısı. `gecis_max`: partition geçiş süresinin en büyüğü.
+`ort_us` and `max_us` are the average and maximum delay between a window's planned and actual start. The target is at most 100 µs.
 
-**`health` örneği** (120 enjeksiyondan sonra):
+</details>
+
+<details>
+<summary><b>Example: <code>health</code></b> (after a 120-fault campaign)</summary>
 
 ```
 ---- health: olay=122, kayip=0, hm_log_atilan=0 ----
@@ -232,48 +298,53 @@ P3 P3_COMM    WAITING   yetkisiz    ihlal=23 son=0x20068080 yb=23
 P4 P4_LOGGER  WAITING   ayricalikli ihlal=5 son=0x2006C080 yb=5
 ```
 
-- `olay`: HM'ye gelen toplam olay, `kayip`: HM kuyruğu dolduğu için kaybolan olay.
-- `sd_hm_kaydi`: SD'ye ERROR olarak yazılan HM kaydı sayısı. `olay` ile eşit olmalıdır.
-- `ihlal`: MPU ihlali sayısı, `son`: son ihlalin adresi, `yb`: yeniden başlatma sayısı.
-- Durumlar: `RUNNING`, `WAITING`, `PREEMPTED`, `STOPPED`, `DISABLED` (devre dışı).
+With an SD card present, `sd_hm_kaydi` should equal `olay`: every event reached the card. Partition
+states are `DORMANT`, `RUNNING`, `WAITING`, `PREEMPTED`, `STOPPED` and `DISABLED`.
 
----
+</details>
 
-## 6. Hata enjeksiyonu
+### Glossary of console output
 
-Hata enjeksiyonu yalnızca **test derlemesinde** (`APEX_TEST_BUILD=ON`, varsayılan) vardır. Enjeksiyon
-gerçek bir hatadır: kod hedef partition'ın kendi bağlamında, **yetkisiz modda** çalışır ve gerçekten
-yasak bir işlem yapar. Yakalamak çekirdeğin, MPU'nun ve HM'nin işidir; ortada sahte bir "hata bildir"
-çağrısı yoktur.
+| Output | Meaning |
+|---|---|
+| `periyot`, `pencere` | period, number of windows |
+| `asim` | overruns: jobs that missed the end of their period |
+| `gecis_max` | longest partition switch |
+| `kesme_gecikme_max` | longest interrupt latency |
+| `kacirilan_alarm` | missed timer alarms |
+| `sapma` | start jitter |
+| `olay`, `hm_olay` | Health Monitor events |
+| `kayip` | events lost because the queue was full |
+| `atilan` (`uart_`, `klog_`, `hm_log_`) | dropped output or messages |
+| `sd_hm_kaydi` | Health Monitor events written to SD |
+| `ihlal`, `son` | memory violations, address of the last one |
+| `yb`, `yeniden baslatildi` | restarts, restarted |
+| `yetkisiz`, `ayricalikli` | unprivileged, privileged |
+| `detay` | event detail |
+| `DEVRE DISI` | disabled |
+| `gecersiz komut` | invalid command |
+| `SONUC: GECTI` / `KALDI` | result: passed / failed (host tools) |
 
-### Komut
+## Fault injection
 
-```
-inj <tur> <partition>
-```
+In a test build, `inj` makes a partition commit a real fault. The code runs in the target partition's
+own context and really does the forbidden operation, so catching it is up to the MPU, the kernel and
+the Health Monitor.
 
-Örnekler: `inj 1 P2`, `inj 4 P3`, `inj 5 P4` (`P` harfi isteğe bağlıdır: `inj 1 2` de olur).
+| Type | Name | What the partition does | Expected event | Targets |
+|---|---|---|---|---|
+| **1** | `MEM_WRITE_KERNEL` | Writes to the configuration table in kernel RAM | `MEM_VIOLATION` | P1–P3 |
+| **2** | `MEM_READ_OTHER` | Reads the next partition's RAM | `MEM_VIOLATION` | P1–P3 |
+| **3** | `EXEC_XN` | Executes code from its own non-executable stack | `MEM_VIOLATION` | P1–P3 |
+| **4** | `STACK_OVERFLOW` | Recurses until the stack runs out | `MEM_VIOLATION` | P1–P4 |
+| **5** | `TIME_OVERRUN` | Stays in a busy loop for three periods | `TIME_OVERRUN` | P1–P4 |
+| **6** | `PORT_UNAUTH` | Sends to `HM_LOG`, which only the kernel may write | `PORT_UNAUTH` | P1–P4 |
 
-### Hata türleri
+Types 1–3 are refused for P4 because it is privileged and not restricted by the MPU.
 
-| Tür | Ad | Ne yapar | Beklenen HM olayı | Eylem | Hedef |
-|---|---|---|---|---|---|
-| **1** | `MEM_WRITE_KERNEL` | Çekirdek RAM'ine (yapılandırma tablosu) yazar | `MEM_VIOLATION` | RESTART | P1–P3 |
-| **2** | `MEM_READ_OTHER` | Bir sonraki partition'ın RAM bölgesini okur (P2 → P3'ün bölgesi) | `MEM_VIOLATION` | RESTART | P1–P3 |
-| **3** | `EXEC_XN` | Çalıştırılamaz (XN) olan kendi stack'inden kod çalıştırır | `MEM_VIOLATION` | RESTART | P1–P3 |
-| **4** | `STACK_OVERFLOW` | Sonsuz özyinelemeyle stack'i tüketir (PSPLIM / koruma bandı) | `MEM_VIOLATION` | RESTART | P1–P4 |
-| **5** | `TIME_OVERRUN` | Kendi periyodunun 3 katı boyunca meşgul döngüde kalır | `TIME_OVERRUN` | LOG | P1–P4 |
-| **6** | `PORT_UNAUTH` | Yalnız çekirdeğin yazabildiği `HM_LOG` portuna mesaj gönderir | `PORT_UNAUTH` | LOG | P1–P4 |
+### Injecting a single fault
 
-Tür 1–3 ayrıcalıklı **P4'e uygulanamaz**: P4 MPU ile kısıtlanmaz (K-04). Denerseniz şu yanıt gelir:
-`gecersiz komut: ayricalikli partition MPU ile kisitlanmaz (K-04), bu tur uygulanamaz`.
-
-### Elle bir enjeksiyon yapmak
-
-1. Test derlemesini karta yükleyin ve seri terminali açın (bkz. Bölüm 4 ve 5).
-2. Açılış mesajlarının ve CSV satırlarının geldiğini görün.
-3. Komutu yazıp Enter'a basın, örneğin `inj 1 P2`.
-4. Çıktıyı okuyun:
+Type `inj 1 P2` in the console:
 
 ```
 [    4073] [INJ] #2 MEM_WRITE_KERNEL -> P2
@@ -281,83 +352,63 @@ Tür 1–3 ayrıcalıklı **P4'e uygulanamaz**: P4 MPU ile kısıtlanmaz (K-04).
 [    4093] [HM] P2 MEM_VIOLATION -> RESTART (detay=0x200027AC, inj=#2)
 ```
 
-- `[INJ] #2`: komut kabul edildi, bu enjeksiyonun **sıra numarası** 2. Enjeksiyon, hedef partition bir
-  sonraki periyodunda `apex_periodic_wait()` çağrısından döndüğünde çalışır.
-- `[HM] P2 MEM_VIOLATION -> RESTART (... inj=#2)`: HM olayı yakaladı. `inj=#2` olayı hangi
-  enjeksiyonun ürettiğini gösterir; sıra numarasının `[INJ]` satırındakiyle **aynı** olması gerekir.
-  `inj=#0` ise olay bir enjeksiyondan gelmemiştir (ör. gerçek bir SD gecikmesi).
-- `detay`: türe göre değişir. Bellek hatalarında ihlal adresi (MMFAR), stack taşmasında stack sınırı,
-  süre aşımında periyot sonundan itibaren geçen µs, port hatasında port numarası.
-- `yeniden baslatildi (#1, olaydan 9975 us sonra)`: partition'ın kaçıncı kez yeniden kurulduğu ve
-  olaydan ne kadar sonra kurulduğu. Yeniden kurma, partition'ın **kendi** bir sonraki penceresinin
-  başında yapılır. Bu yüzden diğer partition'ların pencereleri etkilenmez.
-- Satırların sırası birkaç milisaniye farkla değişebilir: HM olayı ve yeniden kurulum mesajı farklı
-  görevlerden yazılır.
+- **`[INJ] #2`:** the command was accepted as injection number 2.
+- **`[HM] ... MEM_VIOLATION -> RESTART (... inj=#2)`:** the Health Monitor caught it. The number must match
+  the `[INJ]` line; `inj=#0` means the event did not come from an injection.
+- **`yeniden baslatildi (#1, olaydan 9975 us sonra)`:** first restart of P2, rebuilt 9975 µs after the fault.
 
-Diğer türlerin örnek çıktıları:
+Memory faults also print an `[MPU] P2 ihlal: ...` line, not shown here, with the fault type, address and
+program counter. The order of these lines can vary slightly.
 
-```
-[INJ] #30 MEM_READ_OTHER -> P2
-[HM] P2 MEM_VIOLATION -> RESTART (detay=0x20068000, inj=#30)     <- P3 bölgesinin başlangıcı
-[INJ] #58 EXEC_XN -> P2
-[HM] P2 MEM_VIOLATION -> RESTART (detay=0x20065EE0, inj=#58)     <- stack üzerindeki kod adresi
-[INJ] #80 STACK_OVERFLOW -> P2
-[HM] P2 MEM_VIOLATION -> RESTART (detay=0x20064080, inj=#80)     <- stack sınırı (PSPLIM)
-[INJ] #95 TIME_OVERRUN -> P2
-[HM] P2 TIME_OVERRUN -> LOG (detay=0x00008ED4, inj=#95)
-[INJ] #110 PORT_UNAUTH -> P2
-[HM] P2 PORT_UNAUTH -> LOG (detay=0x00000003, inj=#110)          <- HM_LOG port numarası
-```
+`detay` depends on the event:
 
-5. Sonucu doğrulayın:
-   - `health` komutu: ilgili partition'ın `ihlal` ve `yb` sayısı artmış, durumu `DISABLED` değil olmalı;
-     `sd_hm_kaydi`, `olay` ile eşit olmalı.
-   - `timing` komutu: diğer partition'larda `>100us` ve `asim` sütunları 0 kalmalı. Süre aşımı
-     enjeksiyonu (tür 5) yalnızca hedef partition'ın `asim` sayısını artırır.
-   - CSV satırları kesintisiz devam etmeli (P1 ya da P3 yeniden kurulurken en fazla birkaç örnek eksilir).
+| Fault | `detay` |
+|---|---|
+| Memory access (types 1–3) | Address of the violation |
+| Stack overflow (type 4) | Stack limit |
+| Time overrun (type 5) | Milliseconds since the schedule started |
+| Unauthorised port (type 6) | Port number |
 
-### Dikkat edilecekler
+Afterwards, `health` should show one more violation and restart (types 1–4), and `timing` should show no
+late windows. A type 5 fault raises `asim` only for its target.
 
-- **Aynı partition'a art arda hızlı enjeksiyon yapmayın.** 10 major frame (1 saniye) içinde aynı
-  partition'a 3 tane RESTART eylemli hata gelirse partition kasıtlı olarak devre dışı bırakılır
-  (FR-4.6.7) ve şu mesaj görülür:
-  `[HM] P2 10 major frame icinde 3. yeniden baslatma istegi: DEVRE DISI (FR-4.6.7)`.
-  Bunu test etmek istiyorsanız tam olarak böyle yapın: aynı satırı bir saniye içinde 3 kez gönderin.
-  Devre dışı kalan partition kart yeniden başlatılana kadar çalışmaz.
-- Önceki enjeksiyon henüz çalışmadan aynı partition'a yenisi gönderilirse
-  `gecersiz komut: bu partition icin bekleyen enjeksiyon var` yanıtı gelir. Birkaç yüz ms bekleyin.
-- Bir partition'a tür 5 (süre aşımı) uygulandığında o partition 3 periyot boyunca veri üretmez; P1'e
-  uygulanırsa CSV akışında kısa bir boşluk normaldir.
+**Things to know**
 
-### Otomatik kampanya (her türden 20 enjeksiyon, NFR-E-06)
+- **Space out faults on the same partition.** Three restarts within one second disable it until the next
+  reset. To test that rule, send the same command three times within a second.
+- **One pending fault per partition.** Sending another too early is refused with
+  `bu partition icin bekleyen enjeksiyon var`.
+- **Expect short gaps in the CSV stream.** Restarting P1 stops new samples for at least 100 ms while the
+  sensor is initialised again. A type 5 fault on P1 costs about three periods.
 
-`tools/inject_campaign.py` toplam 120 enjeksiyonu sırayla gönderir, UART çıktısını kaydeder ve
-sonucu kendisi değerlendirir. Ardışık enjeksiyonlar farklı partition'lara gider; böylece devre dışı
-bırakma kuralı tetiklenmez. Python paketi olarak `pyserial` gerekir (`pip install pyserial`).
+### Automated campaign
+
+[`inject_campaign.py`](src/tools/inject_campaign.py) sends 20 faults of each type (120 in total), records
+the UART output and evaluates it. It takes about 50 seconds and needs `pyserial`.
 
 ```sh
+pip install pyserial
 cd src
-python tools/inject_campaign.py COM4 --log kampanya.txt
+python tools/inject_campaign.py COM4 --log campaign.txt
 ```
 
-| Seçenek | Varsayılan | Anlamı |
+> [!IMPORTANT]
+> **Reset the board first,** and don't send any `inj` command before the campaign. The script expects
+> injection numbers to start at 1. Also close your serial terminal, since only one program can use the port.
+
+| Option | Default | Meaning |
 |---|---|---|
-| `--per-type` | 20 | Her türden kaç enjeksiyon |
-| `--gap` | 0.35 | Enjeksiyonlar arası bekleme (s) |
-| `--boot-wait` | 3.0 | Başlamadan önce bekleme (s); kartı yeni resetlediyseniz açılışın bitmesi için |
-| `--log` | — | Ham UART çıktısının yazılacağı dosya |
+| `--per-type` | `20` | Faults of each type |
+| `--gap` | `0.35` | Seconds between faults |
+| `--boot-wait` | `3.0` | Seconds to wait before starting |
+| `--log` | none | File for the raw UART output |
 
-Seri terminal açıksa kapatın; port aynı anda yalnızca bir program tarafından açılabilir. Kampanya
-yaklaşık 50 saniye sürer. Betik şunları denetler:
+It passes if every fault produced the expected event with the right number, every `RESTART` really
+happened, no partition ended up stopped or disabled, every event reached the SD card, and no window
+started late.
 
-1. Her enjeksiyon konsol tarafından kabul edildi ve **aynı sıra numarasıyla** beklenen HM olayı geldi.
-2. RESTART eylemli her olay için partition gerçekten yeniden kuruldu.
-3. Hiçbir partition `DISABLED` ya da `STOPPED` durumda değil.
-4. HM'deki toplam olay sayısı SD'ye yazılan HM kaydı sayısıyla aynı, kayıp yok (B5).
-5. Kaçırılan alarm ve sapması 100 µs'yi aşan pencere yok; çıktıda `DEVRE DISI`, `gecersiz komut` ve
-   `FATAL` geçmiyor.
-
-Örnek sonuç:
+<details>
+<summary><b>Example result</b></summary>
 
 ```
 Tur                       gonderilen  yakalanan
@@ -379,29 +430,24 @@ HM olay=122, kayip=0, hm_log_atilan=0, SD'ye yazilan=122
 SONUC: GECTI
 ```
 
-Çıkış kodu 0 ise tüm kriterler sağlanmıştır, 1 ise sağlanmamıştır. Kampanyadan sonra SD kartı
-bilgisayara takıp aynı koşunun UART kaydıyla karşılaştırabilirsiniz (bkz. [Bölüm 8](#8-analiz-araçları)).
+The columns of the first table are faults sent (`gonderilen`) and caught (`yakalanan`).
 
----
+</details>
 
-## 7. Diğer testler
+## Other tests
 
-### Watchdog testi (NFR-E-03), yalnız test derlemesi
+### Watchdog test
 
-Konsola `hang` yazın. Çekirdek kesmeleri kapatıp sonsuz döngüye girer, watchdog 200 ms sonra kartı
-resetler. Yeniden açılışta şu satır görülür:
+In a test build, type `hang`. The kernel disables interrupts and loops forever, and the watchdog resets
+the board after 200 ms. The next boot reports:
 
 ```
-[TEST] cekirdek kilitleniyor (kesmeler kapali)
-...
-[    2000] Sistem baslatiliyor
-[    ....] Onceki reset: watchdog zaman asimi (zamanlayici kilitlendi)
+Onceki reset: watchdog zaman asimi (zamanlayici kilitlendi)
 ```
 
-Hata ayıklayıcı (debugger) kartı durdurduğunda watchdog da durur; bu yüzden adım adım hata ayıklama
-sırasında reset olmaz.
+The watchdog pauses while a debugger halts the board, so stepping through code does not cause resets.
 
-### Yapılandırma CRC testi (FR-4.1.11–12)
+### Corrupted configuration test
 
 ```sh
 cd src
@@ -409,91 +455,80 @@ cmake -S . -B build-crc -G Ninja -DAPEX_CORRUPT_CFG_TEST=ON
 cmake --build build-crc
 ```
 
-Bu imaj açılışta CRC uyuşmazlığını fark eder ve güvenli duruma geçer:
-`[FATAL] Guvenli durum: kod=1 (...)`. Testten sonra normal imajı geri yükleyin.
+Flash `build-crc/src.uf2`. The board detects the CRC mismatch at boot and enters the safe state with
+`kod=1`. Flash the normal image again afterwards.
 
-Güvenli durum kodları: `1` CRC uyuşmuyor, `2` yapılandırma biçimi bozuk, `3` sınırlar aşılmış,
-`10` zamanlayıcı hatası, `11` HM hatası, `12` partition'a atfedilemeyen donanım hatası.
+| Code | Meaning |
+|---|---|
+| `1` | Configuration CRC mismatch |
+| `2` | Malformed configuration |
+| `3` | Configuration exceeds compiled limits |
+| `10` | Scheduler error |
+| `11` | Health Monitor error |
+| `12` | Hardware fault that cannot be attributed to a partition |
 
-### Bozuk yapılandırma testi (FR-4.1.5–10)
+### Endurance test
 
-`config/system.json` dosyasında örneğin iki pencereyi çakıştırın ya da bir partition'ın bellek
-bölgesini başka bir bölgeyle üst üste getirin ve derleyin. Derleme, hatanın ne olduğunu söyleyen bir
-mesajla durur. Doğrulayıcının birim testleri: `python -m unittest tools.tests.test_validate_config`
-(bkz. Bölüm 8).
-
-### Dayanıklılık testi (NFR-P-05)
-
-En az 1000 major frame (100 s) çalıştırıp zamanlamayı ölçün:
+Records at least 1000 major frames (100 seconds) and checks the timing:
 
 ```sh
 cd src
-python tools/capture_uart.py COM4 110 --out dayaniklilik.txt --cmd 105:timing
-python tools/analyze_timing.py dayaniklilik.txt
+python tools/capture_uart.py COM4 110 --out endurance.txt --cmd 105:timing
+python tools/analyze_timing.py endurance.txt
 ```
 
----
+An occasional [P4 overrun](#known-limitations) makes this check fail. If only P4 shows a value in the
+`asim` column, repeat the run.
 
-## 8. Analiz araçları
+### Unit tests
 
-Tüm betikler `src/` dizininden çalıştırılır. Hepsi başarıda 0, başarısızlıkta 1 çıkış kodu döner.
-
-| Betik | Ne yapar |
-|---|---|
-| `tools/validate_config.py` | `system.json` doğrulayıcısı. Derlemede otomatik çalışır, `config_gen.c` ve CRC-32 üretir |
-| `tools/capture_uart.py` | UART çıktısını belirli süre kaydeder, istenen saniyelerde komut gönderir |
-| `tools/analyze_timing.py` | UART kaydından zamanlama analizi |
-| `tools/analyze_log.py` | SD kayıt dosyası analizi, isteğe bağlı UART kaydıyla karşılaştırma (B5) |
-| `tools/inject_campaign.py` | Otomatik hata enjeksiyonu kampanyası (Bölüm 6) |
-
-### capture_uart.py
-
-```sh
-python tools/capture_uart.py COM4 110 --out run.txt --cmd 50:timing --cmd 105:timing --cmd 108:health
-```
-
-`110` saniye kaydeder; `--cmd <saniye>:<komut>` ile o saniyede komut gönderir (birden çok verilebilir).
-
-### analyze_timing.py
-
-```sh
-python tools/analyze_timing.py run.txt [--min-major 1000] [--jitter-us 100] [--switch-us 100] [--allow-overruns]
-```
-
-Kayıttaki **son** `timing` raporuna bakar ve şunları denetler: major frame sayısı ≥ 1000, pencere
-sapması ≤ 100 µs, geçiş süresi ≤ 100 µs, kaçırılan alarm ve süre aşımı yok, her partition her minor
-frame'de çalışmış, CSV örnekleri 100 Hz ve kayıpsız, CSV satırı ≤ 80 bayt, beklenmeyen yeniden açılış
-ve `FATAL` yok. Enjeksiyonlu koşularda `--allow-overruns` ile süre aşımları ve HM olayları hata sayılmaz.
-
-### analyze_log.py
-
-SD kartı bilgisayara takın; dosyalar `log_XXXX.csv` adıyla kökte durur. Numara her açılışta bir
-artar, en büyük numara en son koşudur.
-
-```sh
-python tools/analyze_log.py D:/log_0045.csv
-python tools/analyze_log.py D:/log_0042.csv --uart kampanya.txt
-```
-
-Denetlenenler: başlık satırı, her satırın 6 alanı, zamanın hiç geri gitmemesi, geçerli seviye
-(`INFO`/`WARN`/`ERROR`/`FATAL`), `SAMPLE` kayıtlarının ~1 Hz olması. `--uart` verilirse UART'taki her HM
-olayının SD'de bir ERROR kaydı olup olmadığına ve enjeksiyon sıra numaralarının birebir eşleşip
-eşleşmediğine bakar. `--uart` ile verilen kayıt **aynı koşuya** ait olmalıdır.
-
-### Birim testleri
+The configuration validator and the analysis scripts have 38 unit tests that need no hardware:
 
 ```sh
 cd src
 python -m unittest discover -s tools/tests -v
 ```
 
-38 test vardır: yapılandırma doğrulayıcısı ve analiz betikleri sentetik kayıtlarla denenir. Kart gerekmez.
+## Host tools
 
----
+Run all scripts from `src`. They need Python 3.8 or newer; the two that use the serial port also need
+`pyserial`. If `python` is not found on Windows, use `py`. The validator, analysis scripts and campaign
+exit with 0 on success and 1 on failure.
 
-## 9. SD kayıt biçimi
+| Script | Purpose |
+|---|---|
+| [`validate_config.py`](src/tools/validate_config.py) | Validates `system.json` and generates the configuration table; runs on every build |
+| [`capture_uart.py`](src/tools/capture_uart.py) | Records UART output and sends commands at given times |
+| [`analyze_timing.py`](src/tools/analyze_timing.py) | Checks timing and CSV output in a UART recording |
+| [`analyze_log.py`](src/tools/analyze_log.py) | Checks an SD log, optionally against a UART recording |
+| [`inject_campaign.py`](src/tools/inject_campaign.py) | Runs the [fault injection campaign](#automated-campaign) |
 
-Her açılışta yeni bir dosya açılır (`log_0001.csv`, `log_0002.csv`, ...); eski dosyalar silinmez.
+**`capture_uart.py`** records for the given number of seconds. `--cmd <second>:<command>` can be repeated:
+
+```sh
+python tools/capture_uart.py COM4 110 --out run.txt --cmd 50:timing --cmd 108:health
+```
+
+**`analyze_timing.py`** uses the last `timing` report in the recording:
+
+```sh
+python tools/analyze_timing.py run.txt [--min-major 1000] [--jitter-us 100] [--switch-us 100] [--allow-overruns]
+```
+
+It checks the number of major frames, jitter, switch time, missed alarms, overruns, the CSV rate, and
+unexpected resets. Use `--allow-overruns` for recordings with injected faults. It expects the default
+`APEX_CSV_HZ=100`.
+
+**`analyze_log.py`** checks the format, timestamps and sample rate of an SD log. With `--uart` it also
+checks that every event in a recording of the **same run** reached the card:
+
+```sh
+python tools/analyze_log.py D:/log_0042.csv --uart campaign.txt
+```
+
+## SD card log format
+
+Each boot creates a new file in the root of the card (`log_0001.csv`, `log_0002.csv`, ...). Older files are kept.
 
 ```
 tick_us,partition,event,level,action,data
@@ -502,97 +537,114 @@ tick_us,partition,event,level,action,data
 3747087,P1,MEM_VIOLATION,ERROR,RESTART,t_us=3701167 detail=536881068 seq=1
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `tick_us` | Kaydın yazıldığı an (açılıştan beri µs) |
-| `partition` | Kaynak (`SYS`, `P1`…`P4`, `P2_PROC`) |
-| `event` | Olay adı (`BOOT`, `SAMPLE`, `MEM_VIOLATION`, `TIME_OVERRUN`, ...) |
-| `level` | `INFO`, `WARN`, `ERROR`, `FATAL` |
-| `action` | HM eylemi (`LOG`, `RESTART`, ...) |
-| `data` | Serbest alan. HM kayıtlarında `t_us` (olay anı), `detail` (onluk tabanda detay), `seq` (enjeksiyon sıra numarası) |
+| `tick_us` | When the record was written, in µs since boot |
+| `partition` | Source: `SYS`, `P2_PROC` (samples), `P1`–`P4` or `KERNEL` (Health Monitor events) |
+| `event` | `BOOT`, `SAMPLE` or a Health Monitor event |
+| `level` | `INFO`, `WARN`, `ERROR` or `FATAL` |
+| `action` | Health Monitor action |
+| `data` | Samples: sequence number and `az`. Events: time of the event (`t_us`), `detail` in decimal, injection number (`seq`) |
 
-HM olayları ERROR seviyesinde yazılır ve P4'ün her periyodunda (100 ms) diske işlenir (`f_sync`).
-Örnekler saniyede bir INFO seviyesinde yazılır.
+Health Monitor events are flushed to the card in the same P4 period in which they are written. Samples
+are flushed every 10 records, so cutting the power can lose up to about 10 seconds of them.
 
----
+## Configuration
 
-## 10. Yapılandırma (system.json)
+[`src/config/system.json`](src/config/system.json) defines the whole static system: frame lengths,
+partitions and their memory, the schedule, the ports and the Health Monitor table. For example, to
+restart a partition when it overruns, change this line and rebuild:
 
-Sistemin tüm statik yapısı `src/config/system.json` dosyasındadır: frame süreleri, partition'lar ve
-bellek bölgeleri, zaman tablosu, portlar ve HM tablosu. Derlemede doğrulayıcı şunları denetler:
+```json
+{ "event": "TIME_OVERRUN",  "action": "RESTART" },
+```
 
-- pencerelerin çakışmaması ve minor frame'e sığması
-- major frame'in minor frame'in tam katı olması
-- bellek bölgelerinin çakışmaması ve 32 bayt hizalı olması
-- en fazla 4 partition
-- port kaynak/hedeflerinin geçerli olması
+Actions are `LOG`, `RESTART` and `STOP`, which halts the partition. Events you leave out default to `LOG`.
 
-Başarıda `build/generated/config_gen.c` (yapılandırma tablosu ve CRC-32) ile linker betiği parçaları
-üretilir. Açılışta CRC yeniden hesaplanır; uyuşmazsa sistem güvenli duruma geçer.
+The build fails if the configuration breaks a rule, including:
 
-Örneğin süre aşımında partition'ın yeniden başlatılmasını istiyorsanız `hm_table` içindeki
-`TIME_OVERRUN` eylemini `RESTART` yapıp yeniden derleyin.
+- windows must not overlap, and every partition needs a window in each of its periods
+- the major frame must be a multiple of the minor frame
+- there can be at most 4 partitions, with 32-byte aligned memory regions that do not overlap
+- port names, sources, destinations and sizes must be valid
+- a privileged partition must give a reason (`privileged_reason`)
 
----
-
-## 11. Dizin yapısı
+The error names the broken rule. Here, for instance, the windows of P1 and P2 overlap:
 
 ```
-docs/                    raporlar, pin şeması, prob bağlantısı
+[HATA] Zamanlama tablosu dogrulanamadi
+  Kural    : partition pencereleri cakisiyor
+  Partition: P1 [0-2 ms], P2 [1-3 ms]
+Derleme durduruldu (hata kodu != 0)
+```
+
+A valid configuration is compiled into the image with a CRC-32, which is checked again at boot.
+
+## Partition API
+
+Partitions use only the functions in [`src/apex/apex.h`](src/apex/apex.h):
+
+| Function | Purpose |
+|---|---|
+| `apex_periodic_wait` | Finish this period's job and wait for the next period |
+| `apex_get_time` | Time since boot in µs |
+| `apex_partition_id` | ID of the calling partition |
+| `apex_get_port` | Look up a port by its name in `system.json` |
+| `apex_write_sampling`, `apex_read_sampling` | Write or read the latest value of a sampling port |
+| `apex_send_queuing`, `apex_receive_queuing` | Send or receive a message on a queuing port (FIFO) |
+| `apex_report_error` | Report an application error to the Health Monitor |
+
+None of the port calls block. They return `APEX_OK` or an error: queue full, no message, invalid length,
+unauthorised, stale data, invalid parameter, or unknown port.
+
+## Project structure
+
+```
+docs/            reports (Turkish), wiring diagram, pinout
 src/
-  main.c                 açılış: yapılandırma doğrulama, sürücüler, scheduler'ı başlatma
-  config/                FreeRTOSConfig.h, system.json, linker betiği parçaları
-  kernel/                sched.c (zaman tablosu, yeniden başlatma, watchdog), mpu.c, svc.c,
-                         hm.c, ports.c, console.c, inject.c, safe_state.c, klog.c, config.c
-  apex/                  apex.h (partition'ların kullandığı tek API), SVC sarmalayıcıları,
-                         apex_inject.c (enjeksiyon kodu, partition bağlamında çalışır)
-  partitions/            p1_sensor.c, p2_proc.c, p3_comm.c, p4_logger.c
-  drivers/               mpu6050, sd_log (FatFs), uart_drv (bloklamayan UART), uart_log (açılış)
-  tools/                 doğrulayıcı, analiz ve kampanya betikleri, birim testleri
-  lib/                   FreeRTOS-Kernel (alt modül), no-OS-FatFS-SD-SPI-RPi-Pico
+  main.c         boot sequence
+  apex/          partition API and fault injection code
+  config/        system.json, FreeRTOSConfig.h, linker script fragments
+  drivers/       MPU6050, SD log, UART
+  kernel/        scheduler, MPU, SVC, ports, Health Monitor, console, safe state
+  lib/           FreeRTOS-Kernel, no-OS-FatFS-SD-SPI-RPi-Pico
+  partitions/    P1 to P4
+  tools/         configuration validator, test and analysis scripts, unit tests
 ```
 
-Partition'lar yalnızca `apex/apex.h` içindeki API'yi kullanır:
+## Measured results
 
-| Fonksiyon | Ne yapar |
-|---|---|
-| `apex_write_sampling` / `apex_read_sampling` | Sampling porta yaz / oku (son değer, tazelik denetimi) |
-| `apex_send_queuing` / `apex_receive_queuing` | Queuing porta mesaj gönder / al (FIFO) |
-| `apex_get_time` | Sistem zamanı (µs) |
-| `apex_periodic_wait` | Bu periyodun işi bitti; bir sonraki pencereye kadar bekle |
+Measured on a Pico 2 with a test build:
 
-Hata kodları: kuyruk dolu, mesaj yok, geçersiz uzunluk, yetkisiz port, geçersiz (bayat) veri.
-
----
-
-## 12. Ölçülen sonuçlar
-
-Pico 2 üzerinde, test derlemesiyle ölçülmüştür:
-
-| Ölçüm | Sonuç | Hedef |
+| Measurement | Result | Target |
 |---|---|---|
-| Pencere başlangıç sapması (1041 major frame) | max 91 µs | ≤ 100 µs |
-| Partition geçiş süresi | max 79 µs | ≤ 100 µs |
-| Süre aşımı / kaçırılan alarm (dayanıklılık) | 0 / 0 | 0 |
-| CSV örnekleri | 100 Hz, 11009 örnekte kayıp yok | 100 Hz |
-| Hata enjeksiyonu (6 tür × 20) | 120/120 yakalandı, sıra numaraları eşleşti | 120/120 |
-| HM olayı → SD kaydı | 122/122 | hepsi |
-| Olaydan yeniden kuruluma | ~10 ms (1 minor frame) | ≤ 1 major frame |
-| Yeniden kurma işi | max 177 µs | — |
-| SD örnek kaydı (49 dk) | 2934 kayıt, 1.00 Hz, zaman geri gitmiyor | 1 Hz |
+| Window start jitter (1041 major frames) | max 91 µs | ≤ 100 µs |
+| Partition switch time | max 79 µs | ≤ 100 µs |
+| Overruns / missed alarms (endurance test) | 0 / 0 | 0 |
+| CSV output | 100 Hz, no loss in 11009 samples | 100 Hz |
+| Injected faults caught (6 types × 20) | 120 / 120 | 120 / 120 |
+| Health Monitor events written to SD | 122 / 122 | all |
+| Fault to partition rebuilt | about 10 ms | ≤ 1 major frame |
+| Work to rebuild a partition | max 177 µs | — |
+| SD samples over 49 minutes | 2934 records, 1.00 Hz | 1 Hz |
 
----
+Jitter and switch time exclude the work of rebuilding a partition, which is measured separately and uses
+that partition's own window.
 
-## 13. Bilinen sınırlar
+## Known limitations
 
-- **P4 ayrıcalıklı çalışır (K-04).** FatFs/SD sürücüsü DMA, SDK semaforları ve FreeRTOS olay grupları
-  kullandığı için P4 MPU ile kısıtlanamaz. Bu yüzden bellek enjeksiyonları (tür 1–3) P4'e uygulanmaz.
-- **Partition init kodu ayrıcalıklı çalışır.** Sürücü başlatma (I2C, SD bağlama) açılışta ve yeniden
-  başlatmada ayrıcalıklı yapılır, ardından partition yetkisiz moda geçer.
-- **Ara sıra P4 süre aşımı.** SD kartın yazma gecikmesi zaman zaman P4'ün 4 ms'lik penceresini aşar
-  (49 dakikada 11 kez). Eylem `LOG` olduğu için sistem etkilenmez; diğer partition'lar bundan etkilenmez.
-- **Tek çekirdek.** RP2350'nin yalnızca 0. çekirdeği kullanılır.
-- **Simülasyon yoktur.** Tüm doğrulama gerçek kart üzerinde yapılmıştır.
-- Kullanılan MPU6050 modülü bir klondur ve `WHO_AM_I` değeri 0x68 yerine 0x70 döner. Sürücü yalnızca
-  0x70'i kabul eder (`drivers/mpu6050.h`, `MPU6050_WHO_AM_I_VALUE`). Orijinal bir MPU6050 takılırsa bu
-  değeri 0x68 yapın, yoksa açılışta `[P1] MPU6050 baslatilamadi` görülür.
+- **P4 is privileged (K-04).** The SD card driver uses DMA, SDK semaphores and FreeRTOS event groups, so
+  the MPU cannot confine P4.
+- **Partition initialisation is privileged.** Drivers are set up in privileged mode, at boot and after a
+  restart. P1–P3 then drop to unprivileged mode.
+- **P4 occasionally overruns.** SD card write delays made it miss its 100 ms period 11 times in a
+  49-minute run. The event is only logged, and the other partitions keep their windows.
+- **One core.** Only core 0 of the RP2350 is used.
+- **No simulator.** The firmware runs only on real hardware.
+
+## License
+
+Released under the [MIT License](LICENSE). The bundled libraries keep their own licenses:
+
+- [FreeRTOS-Kernel](src/lib/FreeRTOS-Kernel/LICENSE.md): MIT
+- [no-OS-FatFS-SD-SPI-RPi-Pico](src/lib/no-OS-FatFS-SD-SPI-RPi-Pico/LICENSE): Apache 2.0, including [FatFs](src/lib/no-OS-FatFS-SD-SPI-RPi-Pico/FatFs_SPI/ff15/LICENSE.txt) under its own license
