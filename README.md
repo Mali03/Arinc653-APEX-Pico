@@ -463,6 +463,10 @@ the board after 200 ms. The next boot reports:
 Onceki reset: watchdog zaman asimi (zamanlayici kilitlendi)
 ```
 
+> [!CAUTION]
+> The reset can leave the SD card unavailable until you disconnect the power (see
+> [Known limitations](#known-limitations)). Remove the card before this test, or copy its logs first.
+
 The watchdog pauses while a debugger halts the board, so stepping through code does not cause resets.
 
 ### Corrupted configuration test
@@ -657,6 +661,10 @@ that partition's own window.
   restart. P1–P3 then drop to unprivileged mode.
 - **P4 occasionally overruns.** SD card write delays made it miss its 100 ms period 11 times in a
   49-minute run. The event is only logged, and the other partitions keep their windows.
+- **The SD card may stay unavailable after a watchdog reset.** The reset does not cut power to the card. In
+  one test the card then failed to mount on every boot, even after normal resets, until the power was
+  disconnected. The rest of the system keeps running and reports `SD_MISSING`, but nothing is logged. To
+  recover, unplug all USB cables for about 10 seconds. Do not format the card.
 - **One core.** Only core 0 of the RP2350 is used.
 - **No simulator.** The firmware runs only on real hardware.
 
