@@ -5,7 +5,11 @@ FreeRTOS and modelled on ARINC 653. Four application partitions are isolated fro
 **time** and **memory**, talk only through APEX ports, and are watched by a Health Monitor that
 detects faults and restarts the partition that caused them.
 
+[![Latest release](https://img.shields.io/github/v/release/Mali03/Arinc653-APEX-Pico)](https://github.com/Mali03/Arinc653-APEX-Pico/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Board: Raspberry Pi Pico 2](https://img.shields.io/badge/board-Raspberry%20Pi%20Pico%202-c51a4a.svg)](#hardware)
+[![Pico SDK 2.3.1](https://img.shields.io/badge/Pico%20SDK-2.3.1-c51a4a.svg)](#building)
+[![RTOS: FreeRTOS](https://img.shields.io/badge/RTOS-FreeRTOS-green.svg)](src/lib/FreeRTOS-Kernel)
 
 ![The system on a breadboard: target Pico 2, MPU6050 sensor, SD card module and a second Pico 2 as debug probe](docs/Hardware.jpeg)
 
