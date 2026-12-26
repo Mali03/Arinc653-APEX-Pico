@@ -135,6 +135,17 @@ copies the data, identifies the caller itself, and checks both its permission an
 - **Safe state:** on an unrecoverable error everything stops and the UART repeats
   `[FATAL] Guvenli durum: kod=N (...)`. See the [error codes](#corrupted-configuration-test).
 
+### Partition states
+
+![UML state machine of a partition: DORMANT, RUNNING, WAITING, PREEMPTED, STOPPED and DISABLED](docs/Partition_States.png)
+
+- **Active** only groups three states in the diagram; it is not a state in the code.
+- A **stopped** partition is rebuilt in its own next window if the Health Monitor action was `RESTART`.
+  After `STOP` it stays stopped.
+- A **disabled** partition stays off until the board is reset.
+
+The diagram was drawn in Enterprise Architect; the editable model is [`docs/Partition_States.eap`](docs/Partition_States.eap).
+
 Identifiers such as FR-4.6.7, NFR-E-03 and K-04, in the code and below, refer to the project's
 [requirements document](docs/24181616700_mehmetAliGunalay_isterler.pdf) (in Turkish).
 
