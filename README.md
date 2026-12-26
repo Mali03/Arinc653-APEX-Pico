@@ -144,8 +144,6 @@ Identifiers such as FR-4.6.7, NFR-E-03 and K-04, in the code and below, refer to
 
 ![Breadboard wiring of the Pico 2, MPU6050, SD card module and a second Pico used as debug probe](docs/Sema.png)
 
-*"Kaynak" is the target Pico 2 that runs this firmware.*
-
 | Module | Signal | Pico 2 |
 |---|---|---|
 | UART0 | TX → adapter RX | GP0 |
