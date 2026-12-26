@@ -61,6 +61,11 @@ detects faults and restarts the partition that caused them.
 6. Open the serial port at **115200 baud, 8N1**. After about two seconds you should see the boot
    messages, followed by 100 lines of sensor data per second.
 
+> [!TIP]
+> To skip building, download a ready-made `.uf2` from the
+> [releases page](https://github.com/Mali03/Arinc653-APEX-Pico/releases) and start at step 5. These images
+> support only sensors that read `0x70`. Fault injection needs the file ending in `-test`.
+
 Then type `health` and press Enter, or break something on purpose with `inj 1 P2`.
 
 > [!NOTE]

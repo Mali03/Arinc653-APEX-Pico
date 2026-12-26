@@ -117,7 +117,7 @@ target_link_libraries(src
 )
 
 pico_set_program_name(src "src")
-pico_set_program_version(src "0.1")
+pico_set_program_version(src "1.0.0")
 
 target_include_directories(src PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
